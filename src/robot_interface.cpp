@@ -1,4 +1,5 @@
 #include "robot_interface.hpp"
+#include "motor_time.hpp"
 
 #include <fmt/format.h>
 #include <unistd.h>
@@ -133,22 +134,99 @@ void RobotInterface::load_joint_limits(std::vector<double> limits){
     joint_limits_ = limits;
 }
 
+joint_snapshot::Feedback RobotInterface::read_snapshot_feedback() const {
+    joint_snapshot::Feedback result;
+    result.partner.fill(-1);
+    if (robot_cfg_->urdf2motor_.size() != result.motors.size()) {
+        return result;
+    }
+    result.initialized = is_init_.load();
+    for (size_t joint = 0; joint < result.motors.size(); ++joint) {
+        const auto index = robot_cfg_->urdf2motor_[joint];
+        auto& row = result.motors[joint];
+        row.id = motors_cfg_->motor_id_[index];
+        if (!result.initialized) {
+            row.status = "not_initialized";
+            continue;
+        }
+        MotorDriver::Feedback feedback{};
+        if (!motors_[index]->try_read_feedback(feedback)) {
+            row.status = "frame_in_progress";
+        } else if (feedback.timestamp_ns != 0) {
+            row.stamp = feedback.timestamp_ns;
+            row.raw_position = feedback.position - motors_cfg_->motor_zero_offset_[index];
+            row.position = feedback.position * robot_cfg_->motor_sign_[index];
+            row.velocity = feedback.velocity * robot_cfg_->motor_sign_[index];
+            row.torque = feedback.torque * robot_cfg_->motor_sign_[index];
+            row.status = "ok";
+        }
+    }
+    for (size_t i = 0; i + 1 < close_chain_joint_idx_.size(); i += 2) {
+        const int a = close_chain_joint_idx_[i];
+        const int b = close_chain_joint_idx_[i + 1];
+        result.partner[a] = b;
+        result.partner[b] = a;
+    }
+    return result;
+}
+
+joint_snapshot::Target RobotInterface::read_snapshot_target() {
+    std::unique_lock lock(snapshot_target_mutex_, std::try_to_lock);
+    return lock.owns_lock() ? snapshot_target_ : joint_snapshot::Target{};
+}
+
+void RobotInterface::record_snapshot_target(
+    const std::array<float, joint_snapshot::joint_count>& joint,
+    const std::array<float, joint_snapshot::joint_count>& motor, const char* source) {
+    if (motor_target_.size() != joint.size()) {
+        return;
+    }
+    std::unique_lock lock(snapshot_target_mutex_, std::try_to_lock);
+    if (lock.owns_lock()) {
+        snapshot_target_.joint = joint;
+        snapshot_target_.motor = motor;
+        snapshot_target_.source = source;
+        snapshot_target_.stamp = monotonic_ns();
+    }
+}
+
+void RobotInterface::invalidate_snapshot_target() {
+    std::scoped_lock lock(snapshot_target_mutex_);
+    snapshot_target_.stamp = 0;
+}
+
 void RobotInterface::apply_action(std::vector<float> action) {
     if(!is_init_.load()){
         return;
     }
 
+    std::array<float, joint_snapshot::joint_count> joint_target;
+    joint_target.fill(joint_snapshot::missing);
+    if (action.size() == joint_target.size()) {
+        std::copy(action.begin(), action.end(), joint_target.begin());
+    }
+
     {
         std::unique_lock<std::mutex> lock(joint_mutex_);
+        snapshot_joint_stamps_valid_ = false;
         exec_motors_parallel([this](std::shared_ptr<MotorDriver>& motor, int idx) {
+            const bool snapshot_supported = joint_q_.size() == snapshot_joint_stamps_.size();
+            const auto sequence = snapshot_supported ? motor->feedback_sequence() : 0;
             joint_q_[motor2urdf_[idx]] = motor->get_motor_pos() * robot_cfg_->motor_sign_[idx];
             joint_vel_[motor2urdf_[idx]] = motor->get_motor_spd() * robot_cfg_->motor_sign_[idx];
             joint_tau_[motor2urdf_[idx]] = motor->get_motor_current() * robot_cfg_->motor_sign_[idx];
             joint_time_[motor2urdf_[idx]] = motor->get_motor_timestamp();
+            if (snapshot_supported) {
+                snapshot_joint_stamps_[motor2urdf_[idx]] =
+                    sequence % 2 == 0 && sequence == motor->feedback_sequence()
+                    ? joint_time_[motor2urdf_[idx]] : 0;
+            }
             if (motor->get_response_count() > offline_threshold_) {
                 throw std::runtime_error("Motor id " + std::to_string(motors_cfg_->motor_id_[idx]) + " offline");
             }
         });
+
+        snapshot_joint_stamps_valid_ = true;
 
         if(motorcur_file_.is_open()){
             for (size_t i = 0; i < motors_.size(); ++i) {
@@ -225,6 +303,10 @@ void RobotInterface::apply_action(std::vector<float> action) {
                 action[idx1] = nearest.x();
                 action[idx2] = nearest.y();
             }
+            if (action.size() == joint_target.size()) {
+                joint_target[idx1] = action[idx1];
+                joint_target[idx2] = action[idx2];
+            }
             q << action[idx1], action[idx2];
             ankle_decouple_->get_decoupleQVT(q, vel, tau, true);
             action[idx1] = q[0];
@@ -242,6 +324,10 @@ void RobotInterface::apply_action(std::vector<float> action) {
                 action[idx1] = nearest.x();
                 action[idx2] = nearest.y();
             }
+            if (action.size() == joint_target.size()) {
+                joint_target[idx1] = action[idx1];
+                joint_target[idx2] = action[idx2];
+            }
             q << action[idx1], action[idx2];
             ankle_decouple_->get_decoupleQVT(q, vel, tau, false);
             action[idx1] = q[0];
@@ -256,15 +342,21 @@ void RobotInterface::apply_action(std::vector<float> action) {
         }
     }
 
-    exec_motors_parallel([this](std::shared_ptr<MotorDriver>& motor, int idx) {
+    std::array<float, joint_snapshot::joint_count> sent_motor{};
+    exec_motors_parallel([this, &sent_motor](std::shared_ptr<MotorDriver>& motor, int idx) {
         // 足首はトルク制御になっているが、テスト用にすべて位置制御にする。
         // if (std::find(close_chain_motor_idx_.begin(), close_chain_motor_idx_.end(), idx) == close_chain_motor_idx_.end()){
         //     motor->motor_mit_cmd(motor_target_[idx] * robot_cfg_->motor_sign_[idx], 0.0f, robot_cfg_->kp_[idx], robot_cfg_->kd_[idx], 0.0f);
         // } else {
         //     motor->motor_mit_cmd(0.0f, 0.0f, 0.0f, 0.0f, motor_target_[idx] * robot_cfg_->motor_sign_[idx]);
         // }
-        motor->motor_mit_cmd(motor_target_[idx] * robot_cfg_->motor_sign_[idx], 0.0f, robot_cfg_->kp_[idx], robot_cfg_->kd_[idx], 0.0f);
+        const float target = motor_target_[idx] * robot_cfg_->motor_sign_[idx];
+        if (motor_target_.size() == sent_motor.size()) {
+            sent_motor[motor2urdf_[idx]] = target;
+        }
+        motor->motor_mit_cmd(target, 0.0f, robot_cfg_->kp_[idx], robot_cfg_->kd_[idx], 0.0f);
     });
+    record_snapshot_target(joint_target, sent_motor, "control");
 }
 
 void RobotInterface::test_action() {
@@ -276,6 +368,7 @@ void RobotInterface::test_action() {
 
     {
         std::unique_lock<std::mutex> lock(joint_mutex_);
+        snapshot_joint_stamps_valid_ = false;
         exec_motors_parallel([this](std::shared_ptr<MotorDriver>& motor, int idx) {
             joint_q_[motor2urdf_[idx]] = motor->get_motor_pos() * robot_cfg_->motor_sign_[idx];
             joint_vel_[motor2urdf_[idx]] = motor->get_motor_spd() * robot_cfg_->motor_sign_[idx];
@@ -387,15 +480,29 @@ void RobotInterface::test_action() {
         }
     }
     if(ik_valid){
-        exec_motors_parallel([this](std::shared_ptr<MotorDriver>& motor, int idx) {
-            motor->motor_mit_cmd(motor_target_[idx] * robot_cfg_->motor_sign_[idx], 0.0f, robot_cfg_->kp_[idx], robot_cfg_->kd_[idx], 0.0f);
+        std::array<float, joint_snapshot::joint_count> sent_motor{};
+        exec_motors_parallel([this, &sent_motor](std::shared_ptr<MotorDriver>& motor, int idx) {
+            const float target = motor_target_[idx] * robot_cfg_->motor_sign_[idx];
+            if (motor_target_.size() == sent_motor.size()) {
+                sent_motor[motor2urdf_[idx]] = target;
+            }
+            motor->motor_mit_cmd(target, 0.0f, robot_cfg_->kp_[idx], robot_cfg_->kd_[idx], 0.0f);
         });
+        std::array<float, joint_snapshot::joint_count> joint_target;
+        joint_target.fill(joint_snapshot::missing);
+        record_snapshot_target(joint_target, sent_motor, "test_motor_only");
     }else{
         throw std::runtime_error("ankle IK error");
     }
 }
 
 void RobotInterface::reset_joints(std::vector<double> joint_default_angle) {
+    invalidate_snapshot_target();
+    std::array<float, joint_snapshot::joint_count> joint_target;
+    joint_target.fill(joint_snapshot::missing);
+    if (joint_default_angle.size() == joint_target.size()) {
+        std::copy(joint_default_angle.begin(), joint_default_angle.end(), joint_target.begin());
+    }
     if (!close_chain_joint_idx_.empty()){
         Eigen::VectorXd q(2), vel(2), tau(2);
         int idx1 = close_chain_joint_idx_[0];
@@ -427,9 +534,15 @@ void RobotInterface::reset_joints(std::vector<double> joint_default_angle) {
     float dev_ = std::max(1.0f, max_kp / 20.0f);    // 最大Kpの初期値が20になるような除数
     float dev_step = (dev_ - 1.0f) * kUpdatePeriod / kRampTime;
     while(dev_ >= 1.0){
-        exec_motors_parallel([this, &dev_](std::shared_ptr<MotorDriver>& motor, int idx) {
-            motor->motor_mit_cmd(motor_target_[idx] * robot_cfg_->motor_sign_[idx], 0.0f, robot_cfg_->kp_[idx]/dev_, robot_cfg_->kd_[idx], 0.0f);
+        std::array<float, joint_snapshot::joint_count> sent_motor{};
+        exec_motors_parallel([this, &dev_, &sent_motor](std::shared_ptr<MotorDriver>& motor, int idx) {
+            const float target = motor_target_[idx] * robot_cfg_->motor_sign_[idx];
+            if (motor_target_.size() == sent_motor.size()) {
+                sent_motor[motor2urdf_[idx]] = target;
+            }
+            motor->motor_mit_cmd(target, 0.0f, robot_cfg_->kp_[idx]/dev_, robot_cfg_->kd_[idx], 0.0f);
         });
+        record_snapshot_target(joint_target, sent_motor, "reset");
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
         dev_ -= dev_step;
         std::cout << "dev_ = " << dev_ << std::endl;
@@ -437,6 +550,7 @@ void RobotInterface::reset_joints(std::vector<double> joint_default_angle) {
 }
 
 void RobotInterface::relax_joints() {
+    invalidate_snapshot_target();
     refresh_joints();
     std::vector<double> joint_angle(joint_q_.size());
     std::copy(joint_q_.begin(), joint_q_.end(), joint_angle.begin());
@@ -473,6 +587,7 @@ void RobotInterface::refresh_joints() {
 
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
+        snapshot_joint_stamps_valid_ = false;
         exec_motors_parallel([this](std::shared_ptr<MotorDriver>& motor, int idx) {
             joint_q_[motor2urdf_[idx]] = motor->get_motor_pos() * robot_cfg_->motor_sign_[idx];
             joint_vel_[motor2urdf_[idx]] = motor->get_motor_spd() * robot_cfg_->motor_sign_[idx];
@@ -511,6 +626,7 @@ void RobotInterface::refresh_joints() {
 }
 
 void RobotInterface::set_zeros() {
+    invalidate_snapshot_target();
     exec_motors_parallel([](std::shared_ptr<MotorDriver>& motor, int idx) {
         motor->set_motor_zero();
     });
@@ -523,6 +639,7 @@ void RobotInterface::clear_errors() {
 }
 
 void RobotInterface::init_motors() {
+    invalidate_snapshot_target();
     exec_motors_parallel([](std::shared_ptr<MotorDriver>& motor, int idx) {
         motor->init_motor();
     });
@@ -530,6 +647,7 @@ void RobotInterface::init_motors() {
 }
 
 void RobotInterface::deinit_motors() {
+    invalidate_snapshot_target();
     relax_joints();
     exec_motors_parallel([](std::shared_ptr<MotorDriver>& motor, int idx) {
         motor->deinit_motor();

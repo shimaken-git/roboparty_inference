@@ -239,7 +239,7 @@ void InferenceNode::get_cmd_vel_obs(std::vector<float>& segment) {
 }
 
 void InferenceNode::get_dof_pos_obs(std::vector<float>& segment) {
-    joint_pos_buffer_ = robot_->get_joint_q();
+    joint_pos_buffer_ = robot_->read_joint_q(&snapshot_dof_stamps_);
     //足首ロールだけobs_scalesを小さくする。さらに、デッドゾーンを設ける
     // for (int i = 0; i < joint_num_; i++) {
     //     if(i == 19 || i == 20){

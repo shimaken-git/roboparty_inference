@@ -46,7 +46,8 @@ public:
 
     std::pair<Eigen::Vector2d, std::vector<Eigen::MatrixXd>> get_decouple(double roll, double pitch, bool leftLegFlag);
 
-    ForwardMappingResult forward_kinematics(const Eigen::Vector2d &thetaRef, bool leftLegFlag);
+    ForwardMappingResult forward_kinematics(const Eigen::Vector2d &thetaRef, bool leftLegFlag,
+                                            bool validate_geometry = false);
 
     bool get_decoupleQVT(Eigen::VectorXd &q, Eigen::VectorXd &vel, Eigen::VectorXd &tau, bool leftLegFlag);
     void get_forwardQVT(Eigen::VectorXd &q, Eigen::VectorXd &vel, Eigen::VectorXd &tau, bool leftLegFlag);

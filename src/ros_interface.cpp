@@ -200,6 +200,8 @@ void InferenceNode::subs_joy_callback(const std::shared_ptr<sensor_msgs::msg::Jo
         return;
     }
     // END ankle frequency response test
+    const bool take_snapshot = joint_snapshot::right_chord_edge(
+        msg->buttons[5], msg->axes[6], snapshot_chord_down_);
     if (is_joy_control_){
         std::unique_lock<std::mutex> lock(cmd_mutex_);
         cmd_vel_[0] = std::clamp(msg->axes[1] * clip_cmd_[1], clip_cmd_[0], clip_cmd_[1]);  //X方向   Xbox:axes[4] PS4:axes[1] left stick stride
@@ -236,6 +238,7 @@ void InferenceNode::subs_joy_callback(const std::shared_ptr<sensor_msgs::msg::Jo
         stop_ankle_test("inference paused by controller");
         ankle_toggle_.store(false);
         // END ankle frequency response test
+        ++snapshot_policy_epoch_;
         is_running_.store(!is_running_.load());
         RCLCPP_INFO(this->get_logger(), "Inference %s", is_running_.load() ? "started" : "paused");
     }
@@ -257,6 +260,7 @@ void InferenceNode::subs_joy_callback(const std::shared_ptr<sensor_msgs::msg::Jo
                 stop_ankle_test("policy mode switched");
                 ankle_toggle_.store(false);
                 // END ankle frequency response test
+                ++snapshot_policy_epoch_;
                 const bool restore_running = is_running_.exchange(false);
                 if (restore_running) {
                     RCLCPP_INFO(this->get_logger(), "Inference paused");
@@ -340,6 +344,9 @@ void InferenceNode::subs_joy_callback(const std::shared_ptr<sensor_msgs::msg::Jo
     last_button3_ = msg->buttons[8];
     last_button6_ = msg->buttons[4];
     last_button7_ = msg->buttons[5];
+    if (take_snapshot && joint_num_ == joint_snapshot::joint_count) {
+        capture_joint_snapshot();
+    }
 }
 
 void InferenceNode::subs_cmd_callback(const std::shared_ptr<geometry_msgs::msg::Twist> msg){
@@ -531,6 +538,7 @@ void InferenceNode::start_inference_srv(const std::shared_ptr<std_srvs::srv::Tri
         response->message = "Inference is already running!";
         return;
     }
+    ++snapshot_policy_epoch_;
     is_running_.store(true);
     response->success = true;
     response->message = "Inference started";
@@ -543,6 +551,7 @@ void InferenceNode::stop_inference_srv(const std::shared_ptr<std_srvs::srv::Trig
         response->message = "Inference is already stopped!";
         return;
     }
+    ++snapshot_policy_epoch_;
     is_running_.store(false);
     response->success = true;
     // BEGIN ankle frequency response test

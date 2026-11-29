@@ -130,6 +130,7 @@ void InferenceNode::setup_model(std::unique_ptr<ModelContext>& ctx, std::string 
 }
 
 void InferenceNode::reset_runtime_state() {
+    ++snapshot_policy_epoch_;
     is_running_.store(false);
     // BEGIN ankle frequency response test
     stop_ankle_test("runtime reset");
@@ -454,7 +455,10 @@ void InferenceNode::inference() {
                 }
             }
             // END ankle frequency response test
+            const auto snapshot_epoch = snapshot_policy_epoch_.load();
+            snapshot_dof_stamps_.fill(0);
             update_obs_segments(policy.obs_segments, policy.obs_layout);
+            snapshot_main_dof_stamps_ = snapshot_dof_stamps_;
             auto joint_times_ = robot_->get_joint_time();
             publish_imu();
             publish_joint_states();
@@ -481,6 +485,7 @@ void InferenceNode::inference() {
             update_stacked_obs(policy.ctx->input_buffer, policy.obs, policy.obs_num, policy.frame_stack,
                                policy.stack_order, policy.obs_layout_sizes, policy.is_first_frame);
             if(policy.extra_obs_num > 0){
+                snapshot_dof_stamps_.fill(0);
                 update_obs_segments(policy.extra_obs_segments, policy.extra_obs_layout);
                 flatten_obs_segments(policy.extra_obs_segments, policy.ctx->input_buffer.begin() + policy.frame_stack * policy.obs_num);
             }
@@ -496,6 +501,7 @@ void InferenceNode::inference() {
                 policy.ctx->output_names_raw.data(), policy.ctx->output_tensor.get(), policy.ctx->num_outputs);
 
             auto end_time = monotonic_ns();
+            publish_snapshot_policy(policy, start_time, end_time, snapshot_epoch);
 
             // auto age = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::nanoseconds(start_time - joint_times_[0]));
             // double age_ms = static_cast<double>(age.count()) / 1000.0;
@@ -765,6 +771,7 @@ int main(int argc, char **argv) {
         if (node->has_motion_policy()){
             RCLCPP_INFO(node->get_logger(), "Press 'X' to switch motion sequence (available in beyondmimic mode)");
         }
+        RCLCPP_INFO(node->get_logger(), "R1 + D-pad Right: save a joint snapshot (23-joint configuration)");
         RCLCPP_INFO(node->get_logger(), "Left Stick: Control forward, backward, left and right movement");
         RCLCPP_INFO(node->get_logger(), "Right Stick: Control turning (left / right rotation)");
         executor.spin();

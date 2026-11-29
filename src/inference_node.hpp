@@ -161,8 +161,6 @@ class InferenceNode : public rclcpp::Node {
             this->create_publisher<sensor_msgs::msg::Imu>("/imu", data_qos);
         joint_state_publisher_ =
             this->create_publisher<sensor_msgs::msg::JointState>("/joint_states", data_qos);
-        inference_thread_ = std::thread(&InferenceNode::inference, this);
-        control_thread_ = std::thread(&InferenceNode::control, this);
 
         reset_joints_service_ = this->create_service<std_srvs::srv::Trigger>(
             "reset_joints", std::bind(&InferenceNode::reset_joints_srv, this, std::placeholders::_1, std::placeholders::_2));
@@ -184,8 +182,21 @@ class InferenceNode : public rclcpp::Node {
             "start_inference", std::bind(&InferenceNode::start_inference_srv, this, std::placeholders::_1, std::placeholders::_2));
         stop_inference_service_ = this->create_service<std_srvs::srv::Trigger>(
             "stop_inference", std::bind(&InferenceNode::stop_inference_srv, this, std::placeholders::_1, std::placeholders::_2));
+        if (joint_num_ == joint_snapshot::joint_count) {
+            snapshot_writer_ = std::thread(&InferenceNode::write_joint_snapshots, this);
+        }
+        inference_thread_ = std::thread(&InferenceNode::inference, this);
+        control_thread_ = std::thread(&InferenceNode::control, this);
     }
     ~InferenceNode() {
+        {
+            std::scoped_lock lock(snapshot_queue_mutex_);
+            snapshot_writer_stop_ = true;
+        }
+        snapshot_queue_cv_.notify_one();
+        if (snapshot_writer_.joinable()) {
+            snapshot_writer_.join();
+        }
         if (inference_thread_.joinable()) {
             inference_thread_.join();
         }
@@ -226,6 +237,23 @@ class InferenceNode : public rclcpp::Node {
     rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr action_publisher_;
     rclcpp::Publisher<sensor_msgs::msg::Imu>::SharedPtr imu_publisher_;
     rclcpp::Publisher<sensor_msgs::msg::JointState>::SharedPtr joint_state_publisher_;
+    bool snapshot_chord_down_ = false;
+    std::atomic<uint64_t> snapshot_policy_epoch_{0};
+    std::mutex snapshot_policy_mutex_;
+    joint_snapshot::Policy snapshot_policy_;
+    std::array<uint64_t, joint_snapshot::joint_count> snapshot_dof_stamps_{};
+    std::array<uint64_t, joint_snapshot::joint_count> snapshot_main_dof_stamps_{};
+    std::thread snapshot_writer_;
+    std::mutex snapshot_queue_mutex_;
+    std::condition_variable snapshot_queue_cv_;
+    std::queue<joint_snapshot::Capture> snapshot_queue_;
+    bool snapshot_writer_stop_ = false;
+
+    void capture_joint_snapshot();
+    void write_joint_snapshots();
+    void publish_snapshot_policy(const PolicyRuntime& policy, uint64_t stamp, uint64_t completed_ns,
+                                 uint64_t epoch);
+
     std::thread inference_thread_;
     std::thread control_thread_;
     float act_alpha_;

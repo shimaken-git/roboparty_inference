@@ -18,6 +18,7 @@
 #include "utils/close_chain_mapping.hpp"
 #include "utils/thread_pool.hpp"
 #include "motor_driver.hpp"
+#include "joint_snapshot.hpp"
 #include "imu_driver.hpp"
 #include <fstream>
 
@@ -67,11 +68,23 @@ class RobotInterface {
     void clear_errors();
     void refresh_joints();
     void relax_joints();
+    joint_snapshot::Feedback read_snapshot_feedback() const;
+    joint_snapshot::Target read_snapshot_target();
     std::vector<float> get_joint_q() {
+        return read_joint_q(nullptr);
+    }
+    std::vector<float> read_joint_q(
+        std::array<uint64_t, joint_snapshot::joint_count>* feedback_stamps) {
         if (!is_init_.load()) {
             throw std::runtime_error("Motors not initialized");
         }
         std::unique_lock<std::mutex> lock(joint_mutex_);
+        if (feedback_stamps) {
+            feedback_stamps->fill(0);
+            if (snapshot_joint_stamps_valid_ && joint_time_.size() == feedback_stamps->size()) {
+                *feedback_stamps = snapshot_joint_stamps_;
+            }
+        }
         return joint_q_;
     }
     std::vector<float> get_joint_vel() {
@@ -142,6 +155,15 @@ class RobotInterface {
     std::vector<float> ang_vel_buf_{0.f, 0.f, 0.f};
     std::vector<std::shared_ptr<MotorDriver>> motors_;
     std::unique_ptr<ThreadPool> thread_pool_;
+
+    void record_snapshot_target(const std::array<float, joint_snapshot::joint_count>& joint,
+                                const std::array<float, joint_snapshot::joint_count>& motor,
+                                const char* source);
+    void invalidate_snapshot_target();
+    std::mutex snapshot_target_mutex_;
+    joint_snapshot::Target snapshot_target_;
+    std::array<uint64_t, joint_snapshot::joint_count> snapshot_joint_stamps_{};
+    bool snapshot_joint_stamps_valid_ = false; // Protected by joint_mutex_.
 
     std::mutex motors_mutex_, joint_mutex_;
     std::vector<float> joint_q_, joint_vel_, joint_tau_, motor_target_;

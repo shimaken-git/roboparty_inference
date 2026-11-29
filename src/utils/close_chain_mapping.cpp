@@ -227,7 +227,8 @@ Decouple::get_decouple(double roll, double pitch, bool leftLegFlag)
 
 //////********************forward kinematics*****************//////
 ForwardMappingResult
-Decouple::forward_kinematics(const Eigen::Vector2d &thetaRef, bool leftLegFlag)
+Decouple::forward_kinematics(const Eigen::Vector2d &thetaRef, bool leftLegFlag,
+                            bool validate_geometry)
 {
 
     ForwardMappingResult mapping_result;
@@ -246,6 +247,11 @@ Decouple::forward_kinematics(const Eigen::Vector2d &thetaRef, bool leftLegFlag)
     while (f_error.norm() > TOLERANCE && count < MAX_ITERATIONS)
     {
         InsKinematicsResult kinematics = inverse_kinematics(x_c_k[1], x_c_k[0], leftLegFlag);
+        if (validate_geometry && (kinematics.r_rod.size() != 2 || !kinematics.THETA.allFinite())) {
+            mapping_result.count = -1;
+            mapping_result.ankle_joint_ori = Eigen::Vector2d::Zero();
+            return mapping_result;
+        }
         // print_kinematics_result(kinematics);
 
         Jac = jacobian(kinematics.r_C, kinematics.r_bar, kinematics.r_rod, x_c_k[0]);
