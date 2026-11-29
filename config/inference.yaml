@@ -32,6 +32,11 @@ inference_node:
         intra_threads: 1
         dt: 0.003
         # BEGIN ankle frequency response test
+        ankle_test_mode: stepped  # Set to chirp for a continuous sweep. Start/stop with R1 + D-pad left.
+        ankle_chirp_start_hz: 0.5
+        ankle_chirp_end_hz: 4.0  # Set below start_hz for a descending sweep.
+        ankle_chirp_duration_s: 120.0  # Excludes settling, includes the amplitude ramps.
+        ankle_chirp_amplitude_rad: 0.02
         ankle_test_amplitude_rad: 0.005  # 0.0 records standing without excitation.
         ankle_test_amplitude_min_rad: 0.0
         ankle_test_amplitude_max_rad: 0.02

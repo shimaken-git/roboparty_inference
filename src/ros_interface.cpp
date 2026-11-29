@@ -21,6 +21,19 @@ void InferenceNode::load_config() {
     ankle_test_duration_s_ = this->declare_parameter<double>("ankle_test_duration_s", 20.0);
     ankle_frequencies_ = this->declare_parameter<std::vector<double>>(
         "ankle_test_frequencies_hz", {0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0});
+    const auto ankle_mode = this->declare_parameter<std::string>("ankle_test_mode", "stepped");
+    if (ankle_mode != "stepped" && ankle_mode != "chirp") {
+        throw std::invalid_argument("ankle_test_mode must be stepped or chirp");
+    }
+    ankle_chirp_ = ankle_mode == "chirp";
+    ankle_chirp_start_hz_ = this->declare_parameter<double>("ankle_chirp_start_hz", 0.5);
+    ankle_chirp_end_hz_ = this->declare_parameter<double>("ankle_chirp_end_hz", 4.0);
+    const double chirp_duration = this->declare_parameter<double>("ankle_chirp_duration_s", 120.0);
+    const double chirp_amplitude = this->declare_parameter<double>("ankle_chirp_amplitude_rad", 0.02);
+    if (ankle_chirp_) {
+        ankle_test_duration_s_ = chirp_duration;
+        ankle_test_amplitude_ = chirp_amplitude;
+    }
     // END ankle frequency response test
     this->declare_parameter<float>("obs_scales_lin_vel", 1.0);
     this->declare_parameter<float>("obs_scales_ang_vel", 1.0);
@@ -65,15 +78,22 @@ void InferenceNode::load_config() {
     }
     if (!(ankle_test_amplitude_ >= amplitude_min && ankle_test_amplitude_ <= amplitude_max)) {
         std::ostringstream message;
-        message << "ankle_test_amplitude_rad (" << ankle_test_amplitude_ << ") must be in ["
+        message << (ankle_chirp_ ? "ankle_chirp_amplitude_rad (" : "ankle_test_amplitude_rad (") << ankle_test_amplitude_ << ") must be in ["
                 << amplitude_min << ", " << amplitude_max << "] rad";
         throw std::invalid_argument(message.str());
     }
     if (!std::isfinite(ankle_test_duration_s_) || ankle_test_duration_s_ <= 0.0) {
-        throw std::invalid_argument("ankle_test_duration_s must be finite and positive");
+        throw std::invalid_argument(ankle_chirp_
+            ? "ankle_chirp_duration_s must be finite and positive"
+            : "ankle_test_duration_s must be finite and positive");
     }
-    if (ankle_frequencies_.empty() || !std::all_of(ankle_frequencies_.begin(), ankle_frequencies_.end(),
-        [this](double hz) { return hz > 0.0 && hz * dt_ < 0.5; })) {
+    const auto valid_frequency = [this](double hz) { return hz > 0.0 && hz * dt_ < 0.5; };
+    if (ankle_chirp_) {
+        if (!valid_frequency(ankle_chirp_start_hz_) || !valid_frequency(ankle_chirp_end_hz_)) {
+            throw std::invalid_argument("Chirp frequencies must be positive and below Nyquist");
+        }
+    } else if (ankle_frequencies_.empty() ||
+        !std::all_of(ankle_frequencies_.begin(), ankle_frequencies_.end(), valid_frequency)) {
         throw std::invalid_argument("ankle_test_frequencies_hz must contain positive frequencies below Nyquist");
     }
     // END ankle frequency response test

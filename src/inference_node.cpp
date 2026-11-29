@@ -7,6 +7,7 @@
 #include <limits>
 
 namespace {
+constexpr double two_pi = 6.283185307179586;
 constexpr uint64_t ankle_settle_ns = 3'000'000'000ULL;
 constexpr uint64_t ankle_freshness_ns = 50'000'000ULL;
 
@@ -329,9 +330,23 @@ void InferenceNode::apply_action() {
                     sample.imu_stamp = imu.timestamp_ns;
                     sample.run = ankle_run_;
                     sample.phase_start = begin;
-                    sample.frequency = ankle_frequencies_[ankle_frequency_index_];
-                    sample.input = ankle_test_amplitude_ * std::sin(
-                        6.283185307179586 * sample.frequency * ((now - begin) * 1e-9));
+                    const double t = (now - begin) * 1e-9;
+                    double envelope = 1.0;
+                    if (ankle_chirp_) {
+                        const double fraction = t / ankle_test_duration_s_;
+                        sample.frequency = ankle_chirp_start_hz_ +
+                            (ankle_chirp_end_hz_ - ankle_chirp_start_hz_) * fraction;
+                        sample.phase = two_pi * t * (ankle_chirp_start_hz_ + sample.frequency) * 0.5;
+                        const double ramp_s = std::min(1.0, ankle_test_duration_s_ * 0.5);
+                        const double edge_s = std::min(t, ankle_test_duration_s_ - t);
+                        if (edge_s < ramp_s) {
+                            envelope = 0.5 * (1.0 - std::cos(0.5 * two_pi * edge_s / ramp_s));
+                        }
+                    } else {
+                        sample.frequency = ankle_frequencies_[ankle_frequency_index_];
+                        sample.phase = two_pi * sample.frequency * t;
+                    }
+                    sample.input = ankle_test_amplitude_ * envelope * std::sin(sample.phase);
                     const auto forward = q * Eigen::Vector3f::UnitX();
                     sample.pitch = std::atan2(-forward.z(), std::hypot(forward.x(), forward.y()));
                     sample.gyro_y = gyro_y;
@@ -359,7 +374,7 @@ void InferenceNode::apply_action() {
                     }
                     if (feedback_ok && ankle_samples_.size() < ankle_samples_.capacity() &&
                         ankle_test_active_.load() && is_running_.load()) {
-                        if (!ankle_measurement_started_) {
+                        if (!ankle_chirp_ && !ankle_measurement_started_) {
                             ankle_measurement_started_ = true;
                             RCLCPP_INFO(get_logger(), "Ankle sweep [%zu/%zu] %.3g Hz started (%.3g s)",
                                 ankle_frequency_index_ + 1, ankle_frequencies_.size(),
@@ -465,7 +480,7 @@ void InferenceNode::inference() {
                     } else if (now - ankle_phase_start_ >= ankle_settle_ns &&
                         (now - ankle_phase_start_ - ankle_settle_ns) * 1e-9 >= ankle_test_duration_s_) {
                         finish_ankle_frequency_locked("completed");
-                        if (++ankle_frequency_index_ == ankle_frequencies_.size()) {
+                        if (ankle_chirp_ || ++ankle_frequency_index_ == ankle_frequencies_.size()) {
                             stop_ankle_test_locked(nullptr);
                         } else {
                             ankle_phase_start_ = now;
@@ -627,9 +642,14 @@ void InferenceNode::inference() {
                         }
                     } else if (starting_ankle_test && is_running_.load()) {
                         ankle_test_active_.store(true);
-                        RCLCPP_INFO(get_logger(), "Ankle sweep started: %zu frequencies, %.3g rad, %.3g s per frequency",
-                            ankle_frequencies_.size(), ankle_test_amplitude_, ankle_test_duration_s_);
-                        RCLCPP_INFO(get_logger(), "Ankle sweep: settling before %.3g Hz", ankle_frequencies_.front());
+                        if (ankle_chirp_) {
+                            RCLCPP_INFO(get_logger(), "Ankle chirp: settling before %.3g to %.3g Hz, %.3g rad, %.3g s",
+                                ankle_chirp_start_hz_, ankle_chirp_end_hz_, ankle_test_amplitude_, ankle_test_duration_s_);
+                        } else {
+                            RCLCPP_INFO(get_logger(), "Ankle sweep started: %zu frequencies, %.3g rad, %.3g s per frequency",
+                                ankle_frequencies_.size(), ankle_test_amplitude_, ankle_test_duration_s_);
+                            RCLCPP_INFO(get_logger(), "Ankle sweep: settling before %.3g Hz", ankle_frequencies_.front());
+                        }
                     }
                 }
                 // END ankle frequency response test
@@ -660,8 +680,8 @@ void InferenceNode::finish_ankle_frequency_locked(const char* status) {
         RCLCPP_INFO(get_logger(), "Ankle sweep [%zu/%zu] %.3g Hz ended (%s)",
             ankle_frequency_index_ + 1, ankle_frequencies_.size(),
             ankle_frequencies_[ankle_frequency_index_], status);
-        ankle_measurement_started_ = false;
     }
+    ankle_measurement_started_ = false;
 }
 
 void InferenceNode::stop_ankle_test_locked(const char* reason) {
@@ -707,7 +727,8 @@ void InferenceNode::write_ankle_samples() {
             ",left_ankle_roll_velocity_rad_s,right_ankle_roll_velocity_rad_s"
             ",left_ankle_pitch_estimated_torque_nm,right_ankle_pitch_estimated_torque_nm"
             ",left_ankle_roll_estimated_torque_nm,right_ankle_roll_estimated_torque_nm"
-            ",left_motor_a_time_ns,left_motor_b_time_ns,right_motor_a_time_ns,right_motor_b_time_ns\n";
+            ",left_motor_a_time_ns,left_motor_b_time_ns,right_motor_a_time_ns,right_motor_b_time_ns"
+            ",instantaneous_frequency_hz,excitation_phase_rad\n";
         RCLCPP_INFO(get_logger(), "Ankle sweep CSV: %s", path.c_str());
     }
     Decouple mapping;
@@ -749,7 +770,7 @@ void InferenceNode::write_ankle_samples() {
         for (auto t : s.motor_stamps) {
             ankle_file_ << ',' << t;
         }
-        ankle_file_ << '\n';
+        ankle_file_ << ',' << s.frequency << ',' << s.phase << '\n';
     }
     ankle_file_.flush();
     if (!ankle_file_) {
