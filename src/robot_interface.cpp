@@ -109,6 +109,7 @@ RobotInterface::RobotInterface(const std::string& config_file) {
     joint_vel_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
     joint_tau_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
     joint_time_ = std::vector<uint64_t>(motors_cfg_->motor_id_.size(), 0);
+    motor_feedback_.resize(joint_q_.size());
     motor_target_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
 
     motorpos_file_.open("motor_positions.csv");
@@ -195,6 +196,13 @@ void RobotInterface::invalidate_snapshot_target() {
     snapshot_target_.stamp = 0;
 }
 
+void RobotInterface::cache_motor_feedback() {
+    for (size_t i = 0; i < motor_feedback_.size(); ++i) {
+        const auto stamp = snapshot_joint_stamps_valid_ ? snapshot_joint_stamps_[i] : 0;
+        motor_feedback_[i] = {joint_q_[i], joint_vel_[i], joint_tau_[i], stamp};
+    }
+}
+
 void RobotInterface::apply_action(std::vector<float> action) {
     if(!is_init_.load()){
         return;
@@ -226,7 +234,8 @@ void RobotInterface::apply_action(std::vector<float> action) {
             }
         });
 
-        snapshot_joint_stamps_valid_ = true;
+        snapshot_joint_stamps_valid_ = joint_q_.size() == snapshot_joint_stamps_.size();
+        cache_motor_feedback();
 
         if(motorcur_file_.is_open()){
             for (size_t i = 0; i < motors_.size(); ++i) {
@@ -249,46 +258,55 @@ void RobotInterface::apply_action(std::vector<float> action) {
             }
         }
 
-        // 足首駆動　位置司令をトルク司令に変換している
-        // テスト用にコメントアウト
-        // if (!close_chain_joint_idx_.empty()){
-        //     Eigen::VectorXd q(2), vel(2), tau(2);
-        //     int idx1 = close_chain_joint_idx_[0];
-        //     int idx2 = close_chain_joint_idx_[1];
-        //     q << joint_q_[idx1], joint_q_[idx2];
-        //     vel << joint_vel_[idx1], joint_vel_[idx2];
-        //     tau << joint_tau_[idx1], joint_tau_[idx2];
-        //     ankle_decouple_->get_forwardQVT(q, vel, tau, true);
-        //     joint_q_[idx1] = q[0];
-        //     joint_q_[idx2] = q[1];
-        //     joint_vel_[idx1] = vel[0];
-        //     joint_vel_[idx2] = vel[1];
-        //     joint_tau_[idx1] = tau[0];
-        //     joint_tau_[idx2] = tau[1];
+        // 足首のフィードバックを関節座標へ変換する。
+        if (!close_chain_joint_idx_.empty()){
+            Eigen::VectorXd q(2), vel(2), tau(2);
+            int idx1 = close_chain_joint_idx_[0];
+            int idx2 = close_chain_joint_idx_[1];
+            q << joint_q_[idx1], joint_q_[idx2];
+            vel << joint_vel_[idx1], joint_vel_[idx2];
+            tau << joint_tau_[idx1], joint_tau_[idx2];
+            ankle_decouple_->get_forwardQVT(q, vel, tau, true);
+            joint_q_[idx1] = q[0];
+            joint_q_[idx2] = q[1];
+            joint_vel_[idx1] = vel[0];
+            joint_vel_[idx2] = vel[1];
+            joint_tau_[idx1] = tau[0];
+            joint_tau_[idx2] = tau[1];
         //     tau << robot_cfg_->kp_[close_chain_motor_idx_[0]] * (action[idx1] - q[0]) + robot_cfg_->kd_[close_chain_motor_idx_[0]] * (0.0f - vel[0]),
         //     robot_cfg_->kp_[close_chain_motor_idx_[1]] * (action[idx2] - q[1]) + robot_cfg_->kd_[close_chain_motor_idx_[1]] * (0.0f - vel[1]);
         //     ankle_decouple_->get_decoupleQVT(q, vel, tau, true);
         //     action[idx1] = tau[0];
         //     action[idx2] = tau[1];
-            
-        //     idx1 = close_chain_joint_idx_[2];
-        //     idx2 = close_chain_joint_idx_[3];
-        //     q << joint_q_[idx1], joint_q_[idx2];
-        //     vel << joint_vel_[idx1], joint_vel_[idx2];
-        //     tau << joint_tau_[idx1], joint_tau_[idx2];
-        //     ankle_decouple_->get_forwardQVT(q, vel, tau, false);
-        //     joint_q_[idx1] = q[0];
-        //     joint_q_[idx2] = q[1];
-        //     joint_vel_[idx1] = vel[0];
-        //     joint_vel_[idx2] = vel[1];
-        //     joint_tau_[idx1] = tau[0];
-        //     joint_tau_[idx2] = tau[1];
+
+            idx1 = close_chain_joint_idx_[2];
+            idx2 = close_chain_joint_idx_[3];
+            q << joint_q_[idx1], joint_q_[idx2];
+            vel << joint_vel_[idx1], joint_vel_[idx2];
+            tau << joint_tau_[idx1], joint_tau_[idx2];
+            ankle_decouple_->get_forwardQVT(q, vel, tau, false);
+            joint_q_[idx1] = q[0];
+            joint_q_[idx2] = q[1];
+            joint_vel_[idx1] = vel[0];
+            joint_vel_[idx2] = vel[1];
+            joint_tau_[idx1] = tau[0];
+            joint_tau_[idx2] = tau[1];
         //     tau << robot_cfg_->kp_[close_chain_motor_idx_[2]] * (action[idx1] - q[0]) + robot_cfg_->kd_[close_chain_motor_idx_[2]] * (0.0f - vel[0]),
         //     robot_cfg_->kp_[close_chain_motor_idx_[3]] * (action[idx2] - q[1]) + robot_cfg_->kd_[close_chain_motor_idx_[3]] * (0.0f - vel[1]);
         //     ankle_decouple_->get_decoupleQVT(q, vel, tau, false);
         //     action[idx1] = tau[0];
         //     action[idx2] = tau[1];
-        // }
+
+            if (snapshot_joint_stamps_valid_) {
+                // A converted ankle observation depends on both actuator frames.
+                for (size_t side = 0; side < 2; ++side) {
+                    const int a = close_chain_joint_idx_[2 * side];
+                    const int b = close_chain_joint_idx_[2 * side + 1];
+                    const auto stamp = std::min(snapshot_joint_stamps_[a], snapshot_joint_stamps_[b]);
+                    snapshot_joint_stamps_[a] = snapshot_joint_stamps_[b] = stamp;
+                }
+            }
+        }
         if (!close_chain_joint_idx_.empty()){
             Eigen::VectorXd q(2), vel(2), tau(2);
             int idx1 = close_chain_joint_idx_[0];
@@ -378,6 +396,7 @@ void RobotInterface::test_action() {
             }
         });
 
+        cache_motor_feedback();
         left_ankle_pitch = joint_q_[16]; // left arm elbow
         left_ankle_roll = -joint_q_[17];  // left arm yaw 
         right_ankle_pitch = joint_q_[21]; // right arm elbow
@@ -594,6 +613,7 @@ void RobotInterface::refresh_joints() {
             joint_tau_[motor2urdf_[idx]] = motor->get_motor_current() * robot_cfg_->motor_sign_[idx];
         });
 
+        cache_motor_feedback();
         if (!close_chain_joint_idx_.empty()) {
             Eigen::VectorXd q(2), vel(2), tau(2);
             int idx1 = close_chain_joint_idx_[0];
@@ -608,7 +628,7 @@ void RobotInterface::refresh_joints() {
             joint_vel_[idx2] = vel[1];
             joint_tau_[idx1] = tau[0];
             joint_tau_[idx2] = tau[1];
-            
+
             idx1 = close_chain_joint_idx_[2];
             idx2 = close_chain_joint_idx_[3];
             q << joint_q_[idx1], joint_q_[idx2];

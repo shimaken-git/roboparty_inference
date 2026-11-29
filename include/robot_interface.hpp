@@ -74,7 +74,8 @@ class RobotInterface {
         return read_joint_q(nullptr);
     }
     std::vector<float> read_joint_q(
-        std::array<uint64_t, joint_snapshot::joint_count>* feedback_stamps) {
+        std::array<uint64_t, joint_snapshot::joint_count>* feedback_stamps,
+        std::vector<float>* motor_positions = nullptr) {
         if (!is_init_.load()) {
             throw std::runtime_error("Motors not initialized");
         }
@@ -85,8 +86,28 @@ class RobotInterface {
                 *feedback_stamps = snapshot_joint_stamps_;
             }
         }
+        if (motor_positions) {
+            motor_positions->resize(motor_feedback_.size());
+            for (size_t i = 0; i < motor_feedback_.size(); ++i) {
+                (*motor_positions)[i] = motor_feedback_[i].position;
+            }
+        }
         return joint_q_;
     }
+    // Indices follow URDF order, while the values use signed motor coordinates.
+    std::array<MotorDriver::Feedback, 4> read_ankle_motor_feedback(
+        const std::array<size_t, 4>& indices) {
+        if (!is_init_.load()) {
+            throw std::runtime_error("Motors not initialized");
+        }
+        std::scoped_lock lock(joint_mutex_);
+        std::array<MotorDriver::Feedback, 4> feedback{};
+        for (size_t i = 0; i < indices.size(); ++i) {
+            feedback[i] = motor_feedback_.at(indices[i]);
+        }
+        return feedback;
+    }
+
     std::vector<float> get_joint_vel() {
         if (!is_init_.load()) {
             throw std::runtime_error("Motors not initialized");
@@ -168,6 +189,8 @@ class RobotInterface {
     std::mutex motors_mutex_, joint_mutex_;
     std::vector<float> joint_q_, joint_vel_, joint_tau_, motor_target_;
     std::vector<uint64_t> joint_time_;
+    std::vector<MotorDriver::Feedback> motor_feedback_; // Protected by joint_mutex_.
+    void cache_motor_feedback();
     std::vector<int> close_chain_motor_idx_, close_chain_joint_idx_, motor2urdf_;
 
     std::vector<double> joint_limits_;

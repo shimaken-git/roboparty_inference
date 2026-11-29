@@ -1,4 +1,5 @@
 #include "inference_node.hpp"
+#include "robot_joint_names.hpp"
 
 #include <filesystem>
 #include <iomanip>
@@ -6,18 +7,7 @@
 #include <unistd.h>
 
 namespace {
-constexpr const char* joint_names[] = {
-    "left_thigh_pitch_joint", "left_thigh_roll_joint", "left_thigh_yaw_joint",
-    "left_knee_joint", "left_ankle_pitch_joint", "left_ankle_roll_joint",
-    "right_thigh_pitch_joint", "right_thigh_roll_joint", "right_thigh_yaw_joint",
-    "right_knee_joint", "right_ankle_pitch_joint", "right_ankle_roll_joint",
-    "torso_joint",
-    "left_arm_pitch_joint", "left_arm_roll_joint", "left_arm_yaw_joint",
-    "left_elbow_pitch_joint", "left_elbow_yaw_joint",
-    "right_arm_pitch_joint", "right_arm_roll_joint", "right_arm_yaw_joint",
-    "right_elbow_pitch_joint", "right_elbow_yaw_joint"
-};
-static_assert(std::size(joint_names) == joint_snapshot::joint_count);
+static_assert(std::size(robrobo_joint_names) == joint_snapshot::joint_count);
 
 struct JointFeedback {
     double position = joint_snapshot::missing;
@@ -238,7 +228,7 @@ void InferenceNode::write_joint_snapshots() {
                     joint_snapshot::fresh(capture.trigger_ns, target.stamp) ? "recent_request" : "old_request";
                 const double default_pose = joint_default_angle_[i];
                 csv << capture.wall_ns << ',' << capture.trigger_ns << ',' << capture.feedback_read_ns << ','
-                    << 1 << ',' << capture.running << ',' << capture.feedback.initialized << ',' << i << ',' << joint_names[i]
+                    << 1 << ',' << capture.running << ',' << capture.feedback.initialized << ',' << i << ',' << robrobo_joint_names[i]
                     << ',' << motor.id << ',';
                 const int partner = capture.feedback.partner[i];
                 if (partner >= 0) csv << capture.feedback.motors[partner].id;
@@ -274,7 +264,7 @@ void InferenceNode::write_joint_snapshots() {
                 RCLCPP_INFO(get_logger(),
                     "%s motor=%ld raw=%g rad (%s), q=%g default=%g relative=%g rad, dq=%g rad/s, "
                     "tau_est=%g Nm (%s), policy=%g (%s), PD target=%g rad (%s)",
-                    joint_names[i], motor.id, motor_valid ? motor.raw_position : joint_snapshot::missing,
+                    robrobo_joint_names[i], motor.id, motor_valid ? motor.raw_position : joint_snapshot::missing,
                     motor_state, joint.position, default_pose, joint.position - default_pose,
                     joint.velocity, joint.torque, joint.status,
                     std::string_view(obs_state) == "ok" ? policy.values[i] : joint_snapshot::missing, obs_state,

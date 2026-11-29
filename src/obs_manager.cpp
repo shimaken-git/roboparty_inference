@@ -239,7 +239,7 @@ void InferenceNode::get_cmd_vel_obs(std::vector<float>& segment) {
 }
 
 void InferenceNode::get_dof_pos_obs(std::vector<float>& segment) {
-    joint_pos_buffer_ = robot_->read_joint_q(&snapshot_dof_stamps_);
+    joint_pos_buffer_ = robot_->read_joint_q(&snapshot_dof_stamps_, &motor_pos_for_limits_);
     //足首ロールだけobs_scalesを小さくする。さらに、デッドゾーンを設ける
     // for (int i = 0; i < joint_num_; i++) {
     //     if(i == 19 || i == 20){
@@ -259,9 +259,10 @@ void InferenceNode::get_dof_pos_obs(std::vector<float>& segment) {
         }
     }
     for(size_t i = 0; i < joint_limits_.size() / 2; i++){
-        if(joint_pos_buffer_[i] < joint_limits_[i * 2] || joint_pos_buffer_[i] > joint_limits_[i * 2 + 1]){
+        const float motor_position = motor_pos_for_limits_[i];
+        if (motor_position < joint_limits_[i * 2] || motor_position > joint_limits_[i * 2 + 1]) {
             // RCLCPP_FATAL(this->get_logger(), "Joint %zu %f out of limit! Shutting down...", i+1, joint_pos_buffer_[i]);
-            RCLCPP_FATAL(this->get_logger(), "Joint %zu %f out of limit! Stop Inference!", i+1, joint_pos_buffer_[i]);
+            RCLCPP_FATAL(this->get_logger(), "Motor position at URDF slot %zu (%f rad) out of limit. Stop Inference!", i, motor_position);
             if(is_running_.load()){
                 is_running_.store(false);
             }

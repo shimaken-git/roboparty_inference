@@ -79,6 +79,7 @@ class InferenceNode : public rclcpp::Node {
         std::vector<int> obs_layout_sizes;
         std::vector<std::vector<float>> obs_segments;
         std::vector<float> obs;
+        std::vector<int> log_obs_indices;
         std::vector<ObsSourceSpec> extra_obs_layout;
         std::vector<std::vector<float>> extra_obs_segments;
         int obs_num = 0;
@@ -272,6 +273,7 @@ class InferenceNode : public rclcpp::Node {
 
     std::mutex act_mutex_, perception_mutex_, interrupt_mutex_, cmd_mutex_, mode_mutex_, lb_switch_mutex_, teleop_mutex_;
     std::vector<float> act_, last_act_, cmd_vel_, last_cmd_vel_, interrupt_action_, perception_obs_buffer_, teleop_action_;
+    std::vector<float> motor_pos_for_limits_;
     std::vector<float> joint_pos_buffer_, joint_vel_buffer_, joint_torques_buffer_, quat_buffer_, ang_vel_buffer_;
     sensor_msgs::msg::JointState joint_state_msg_, action_msg_;
     std::vector<double> imu_correction_;
@@ -279,7 +281,6 @@ class InferenceNode : public rclcpp::Node {
 
     std::ofstream act_file;
     std::ofstream obs_file;
-    size_t logged_obs_columns_ = 0;
     void write_inference_log_headers();
 
     // BEGIN ankle frequency response test
@@ -290,7 +291,7 @@ class InferenceNode : public rclcpp::Node {
         uint64_t stamp, imu_stamp, run, phase_start;
         std::array<uint64_t, 4> motor_stamps;
         double frequency, input, gyro_y, pitch;
-        std::array<float, ankle_test_joints_.size()> policy, command, position;
+        std::array<float, ankle_test_joints_.size()> policy, command;
         std::array<float, 4> motor_position, motor_velocity, motor_torque;
     };
     double ankle_test_amplitude_, ankle_test_duration_s_;
