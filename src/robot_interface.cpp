@@ -112,8 +112,10 @@ RobotInterface::RobotInterface(const std::string& config_file) {
     motor_feedback_.resize(joint_q_.size());
     motor_target_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
 
-    motorpos_file_.open("motor_positions.csv");
-    motorcur_file_.open("motor_currents.csv");
+    if constexpr (log_motor_csv_) {
+        motorpos_file_.open("motor_positions.csv");
+        motorcur_file_.open("motor_currents.csv");
+    }
 }
 
 void RobotInterface::setup_motors(){
@@ -255,24 +257,28 @@ void RobotInterface::apply_action(std::vector<float> action) {
         cache_motor_feedback();
 
         checkpoint(2); // Motor current CSV, including flush.
-        if(motorcur_file_.is_open()){
-            for (size_t i = 0; i < motors_.size(); ++i) {
-                motorcur_file_ << joint_tau_[i];
-                if(i < motors_.size() - 1){
-                    motorcur_file_ << ",";
-                }else{
-                    motorcur_file_ << std::endl;
+        if constexpr (log_motor_csv_) {
+            if(motorcur_file_.is_open()){
+                for (size_t i = 0; i < motors_.size(); ++i) {
+                    motorcur_file_ << joint_tau_[i];
+                    if(i < motors_.size() - 1){
+                        motorcur_file_ << ",";
+                    }else{
+                        motorcur_file_ << std::endl;
+                    }
                 }
             }
         }
         checkpoint(3); // Motor position CSV, including flush.
-        if(motorpos_file_.is_open()){
-            for (size_t i = 0; i < motors_.size(); ++i) {
-                motorpos_file_ << joint_q_[i];
-                if(i < motors_.size() - 1){
-                    motorpos_file_ << ",";
-                }else{
-                    motorpos_file_ << std::endl;
+        if constexpr (log_motor_csv_) {
+            if(motorpos_file_.is_open()){
+                for (size_t i = 0; i < motors_.size(); ++i) {
+                    motorpos_file_ << joint_q_[i];
+                    if(i < motors_.size() - 1){
+                        motorpos_file_ << ",";
+                    }else{
+                        motorpos_file_ << std::endl;
+                    }
                 }
             }
         }

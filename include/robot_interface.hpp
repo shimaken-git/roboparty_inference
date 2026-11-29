@@ -33,11 +33,13 @@ class RobotInterface {
         }
         motors_.clear();
         imu_.reset();
-        if (motorpos_file_.is_open()) {
-            motorpos_file_.close();
-        }
-        if (motorcur_file_.is_open()) {
-            motorcur_file_.close();
+        if constexpr (log_motor_csv_) {
+            if (motorpos_file_.is_open()) {
+                motorpos_file_.close();
+            }
+            if (motorcur_file_.is_open()) {
+                motorcur_file_.close();
+            }
         }
     }
     struct IMUCfg{
@@ -208,6 +210,8 @@ class RobotInterface {
 
     std::vector<double> joint_limits_;
 
+    // Disable synchronous motor CSV logging during control-loop latency tests.
+    static constexpr bool log_motor_csv_ = false;
     std::ofstream motorpos_file_;
     std::ofstream motorcur_file_;
 
