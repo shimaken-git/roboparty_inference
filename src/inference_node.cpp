@@ -337,6 +337,7 @@ void InferenceNode::apply_action() {
                     sample.pitch = std::atan2(-forward.z(), std::hypot(forward.x(), forward.y()));
                     sample.gyro_y = gyro_y;
                     const auto motors = robot_->read_ankle_motor_feedback(ankle_motors_);
+                    const auto joint_positions = robot_->get_joint_q();
                     bool feedback_ok = true;
                     for (size_t i = 0; i < motors.size(); ++i) {
                         const auto& motor = motors[i];
@@ -354,6 +355,7 @@ void InferenceNode::apply_action() {
                         const size_t joint = ankle_test_joints_[i];
                         sample.policy[i] = act_[joint];
                         sample.command[i] = command[joint];
+                        sample.position[i] = joint_positions[joint];
                         feedback_ok = feedback_ok && std::isfinite(command[joint]);
                     }
                     if (feedback_ok && ankle_samples_.size() < ankle_samples_.capacity() &&
@@ -718,7 +720,8 @@ void InferenceNode::write_ankle_samples() {
     for (const auto& s : ankle_samples_to_write_) {
         ankle_file_ << s.run << ',' << s.stamp << ',' << (s.stamp - s.phase_start) * 1e-9 << ','
             << s.frequency << ',' << s.input << ',' << s.imu_stamp << ',' << s.gyro_y << ',' << s.pitch;
-        std::array<double, 4> position{}, velocity{}, torque{};
+        auto position = s.position;
+        std::array<double, ankle_motors_.size()> velocity{}, torque{};
         for (size_t side = 0; side < 2; ++side) {
             const size_t a = 2 * side, b = a + 1;
             const Eigen::Vector2d motor(s.motor_position[a], s.motor_position[b]);

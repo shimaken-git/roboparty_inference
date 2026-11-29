@@ -1,6 +1,6 @@
 inference_node:
     ros__parameters:
-        model_names: ["policy_flat22.onnx"]  # policy_flat2.onnx frictionを変更したモデル
+        model_names: ["policy_flat19.onnx"]  # policy_flat2.onnx frictionを変更したモデル
                                             # policy_flat3.onnx dynamic_frictionを変更したモデル
                                             # policy_flat4.onnx BAMによるパラメータを反映したモデル
                                             # policy_flat5.onnx 足首モーターをアセンブリ状態でBAM推定したもの

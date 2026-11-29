@@ -291,7 +291,7 @@ class InferenceNode : public rclcpp::Node {
         uint64_t stamp, imu_stamp, run, phase_start;
         std::array<uint64_t, 4> motor_stamps;
         double frequency, input, gyro_y, pitch;
-        std::array<float, ankle_test_joints_.size()> policy, command;
+        std::array<float, ankle_test_joints_.size()> policy, command, position;
         std::array<float, 4> motor_position, motor_velocity, motor_torque;
     };
     double ankle_test_amplitude_, ankle_test_duration_s_;
