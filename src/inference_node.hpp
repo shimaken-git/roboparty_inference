@@ -79,6 +79,7 @@ class InferenceNode : public rclcpp::Node {
         std::vector<int> obs_layout_sizes;
         std::vector<std::vector<float>> obs_segments;
         std::vector<float> obs;
+        std::vector<int> log_obs_indices;
         std::vector<ObsSourceSpec> extra_obs_layout;
         std::vector<std::vector<float>> extra_obs_segments;
         int obs_num = 0;
@@ -251,7 +252,6 @@ class InferenceNode : public rclcpp::Node {
 
     std::ofstream act_file;
     std::ofstream obs_file;
-    size_t logged_obs_columns_ = 0;
     void write_inference_log_headers();
 
     // BEGIN ankle frequency response test

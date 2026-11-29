@@ -1,4 +1,6 @@
 #include "inference_node.hpp"
+#include "robot_joint_names.hpp"
+#include <unordered_map>
 // BEGIN ankle frequency response test
 #include "utils/close_chain_mapping.hpp"
 #include <iomanip>
@@ -182,25 +184,55 @@ const InferenceNode::PolicyRuntime& InferenceNode::active_policy() const {
 }
 
 void InferenceNode::write_inference_log_headers() {
+    const auto joint_name = [this](size_t urdf_index) -> std::string {
+        if (joint_num_ == std::size(robrobo_joint_names) && urdf_index < std::size(robrobo_joint_names)) {
+            return robrobo_joint_names[urdf_index];
+        }
+        return "joint_urdf_" + std::to_string(urdf_index);
+    };
     if (act_file.is_open()) {
         for (int i = 0; i < joint_num_; ++i) {
             if (i != 0) {
                 act_file << ',';
             }
-            act_file << "action_urdf_" << i << "_rad";
+            act_file << "action_" << joint_name(i) << "_rad";
         }
         act_file << std::endl;
     }
     if (obs_file.is_open()) {
-        for (const auto& policy : policies_) {
-            logged_obs_columns_ = std::max(logged_obs_columns_, static_cast<size_t>(policy.obs_num));
-        }
         obs_file << "imu_time_ns";
         for (int i = 0; i < joint_num_; ++i) {
-            obs_file << ",joint_urdf_" << i << "_time_ns";
+            obs_file << ',' << joint_name(i) << "_time_ns";
         }
-        for (size_t i = 0; i < logged_obs_columns_; ++i) {
-            obs_file << ",obs_" << i;
+
+        // Name columns by source so a policy switch cannot change their meaning.
+        std::unordered_map<std::string, size_t> columns;
+        for (auto& policy : policies_) {
+            int obs_index = 0;
+            std::unordered_map<std::string, size_t> occurrences;
+            for (const auto& source : policy.obs_layout) {
+                const bool joint_source = source.name == "dof_pos" ||
+                    source.name == "dof_vel" || source.name == "last_action";
+                for (int i = 0; i < source.size; ++i, ++obs_index) {
+                    const auto suffix = joint_source && static_cast<size_t>(i) < usd2urdf_.size()
+                        ? joint_name(usd2urdf_[i]) : std::to_string(i);
+                    const auto name = source.name + "_" + suffix;
+                    const auto occurrence = ++occurrences[name];
+                    const auto label = occurrence == 1 ? name : name + "_repeat_" + std::to_string(occurrence);
+                    const auto [column, inserted] = columns.try_emplace(label, columns.size());
+                    if (inserted) {
+                        obs_file << ',' << label;
+                    }
+                    auto& indices = policy.log_obs_indices;
+                    if (indices.size() <= column->second) {
+                        indices.resize(column->second + 1, -1);
+                    }
+                    indices[column->second] = obs_index;
+                }
+            }
+        }
+        for (auto& policy : policies_) {
+            policy.log_obs_indices.resize(columns.size(), -1);
         }
         obs_file << ",age_ms,error_ms,correction_ms,inference_interval_ns,inference_start_ns,inference_end_ns"
                  << std::endl;
@@ -304,19 +336,17 @@ void InferenceNode::apply_action() {
                     sample.pitch = std::atan2(-forward.z(), std::hypot(forward.x(), forward.y()));
                     sample.gyro_y = gyro_y;
                     const auto positions = robot_->get_joint_q();
-                    const auto velocities = robot_->get_joint_vel();
-                    const auto torques = robot_->get_joint_tau();
-                    const auto timestamps = robot_->get_joint_time();
+                    const auto motors = robot_->read_ankle_motor_feedback(ankle_motors_);
                     bool feedback_ok = true;
-                    for (size_t i = 0; i < ankle_motors_.size(); ++i) {
-                        const size_t motor = ankle_motors_[i];
-                        sample.motor_position[i] = positions[motor];
-                        sample.motor_velocity[i] = velocities[motor];
-                        sample.motor_torque[i] = torques[motor];
-                        sample.motor_stamps[i] = timestamps[motor];
-                        feedback_ok = feedback_ok && fresh_ankle_sample(now, timestamps[motor]) &&
-                            std::isfinite(positions[motor]) && std::abs(velocities[motor]) < 3.0f &&
-                            std::isfinite(torques[motor]);
+                    for (size_t i = 0; i < motors.size(); ++i) {
+                        const auto& motor = motors[i];
+                        sample.motor_position[i] = motor.position;
+                        sample.motor_velocity[i] = motor.velocity;
+                        sample.motor_torque[i] = motor.torque;
+                        sample.motor_stamps[i] = motor.timestamp_ns;
+                        feedback_ok = feedback_ok && fresh_ankle_sample(now, motor.timestamp_ns) &&
+                            std::isfinite(motor.position) && std::abs(motor.velocity) < 3.0f &&
+                            std::isfinite(motor.torque);
                     }
                     command[ankle_test_joints_[0]] += sample.input;
                     command[ankle_test_joints_[1]] += sample.input;
@@ -469,12 +499,12 @@ void InferenceNode::inference() {
                 for(auto tm : joint_times_){
                     obs_file << tm << ",";
                 }
-                for (const float value : policy.obs) {
-                    obs_file << value << ',';
-                }
-                // Keep timing columns aligned when switching to a smaller observation layout.
-                for (size_t i = policy.obs.size(); i < logged_obs_columns_; ++i) {
-                    obs_file << "nan,";
+                for (const int index : policy.log_obs_indices) {
+                    if (index < 0) {
+                        obs_file << "nan,";
+                    } else {
+                        obs_file << policy.obs[index] << ',';
+                    }
                 }
             }
 

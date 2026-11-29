@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -32,11 +33,13 @@ class RobotInterface {
         }
         motors_.clear();
         imu_.reset();
-        if (motorpos_file_.is_open()) {
-            motorpos_file_.close();
-        }
-        if (motorcur_file_.is_open()) {
-            motorcur_file_.close();
+        if constexpr (log_motor_csv_) {
+            if (motorpos_file_.is_open()) {
+                motorpos_file_.close();
+            }
+            if (motorcur_file_.is_open()) {
+                motorcur_file_.close();
+            }
         }
     }
     struct IMUCfg{
@@ -73,6 +76,16 @@ class RobotInterface {
         }
         std::unique_lock<std::mutex> lock(joint_mutex_);
         return joint_q_;
+    }
+    // Indices are in URDF order. Values remain in signed motor coordinates.
+    std::array<MotorDriver::Feedback, 4> read_ankle_motor_feedback(
+        const std::array<size_t, 4>& indices) {
+        std::scoped_lock lock(joint_mutex_);
+        std::array<MotorDriver::Feedback, 4> feedback{};
+        for (size_t i = 0; i < indices.size(); ++i) {
+            feedback[i] = motor_feedback_.at(indices[i]);
+        }
+        return feedback;
     }
     std::vector<float> get_joint_vel() {
         if (!is_init_.load()) {
@@ -146,10 +159,13 @@ class RobotInterface {
     std::mutex motors_mutex_, joint_mutex_;
     std::vector<float> joint_q_, joint_vel_, joint_tau_, motor_target_;
     std::vector<uint64_t> joint_time_;
+    std::vector<MotorDriver::Feedback> motor_feedback_; // Protected by joint_mutex_.
     std::vector<int> close_chain_motor_idx_, close_chain_joint_idx_, motor2urdf_;
 
     std::vector<double> joint_limits_;
 
+    // Set true to restore synchronous motor CSV logging.
+    static constexpr bool log_motor_csv_ = false;
     std::ofstream motorpos_file_;
     std::ofstream motorcur_file_;
 

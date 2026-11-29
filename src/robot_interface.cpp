@@ -108,10 +108,13 @@ RobotInterface::RobotInterface(const std::string& config_file) {
     joint_vel_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
     joint_tau_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
     joint_time_ = std::vector<uint64_t>(motors_cfg_->motor_id_.size(), 0);
+    motor_feedback_.resize(joint_q_.size());
     motor_target_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
 
-    motorpos_file_.open("motor_positions.csv");
-    motorcur_file_.open("motor_currents.csv");
+    if constexpr (log_motor_csv_) {
+        motorpos_file_.open("motor_positions.csv");
+        motorcur_file_.open("motor_currents.csv");
+    }
 }
 
 void RobotInterface::setup_motors(){
@@ -150,67 +153,74 @@ void RobotInterface::apply_action(std::vector<float> action) {
             }
         });
 
-        if(motorcur_file_.is_open()){
-            for (size_t i = 0; i < motors_.size(); ++i) {
-                motorcur_file_ << joint_tau_[i];
-                if(i < motors_.size() - 1){
-                    motorcur_file_ << ",";
-                }else{
-                    motorcur_file_ << std::endl;
+        // Preserve motor feedback before FK overwrites the ankle joint slots.
+        for (size_t i = 0; i < motor_feedback_.size(); ++i) {
+            motor_feedback_[i] = {joint_q_[i], joint_vel_[i], joint_tau_[i], joint_time_[i]};
+        }
+
+        if constexpr (log_motor_csv_) {
+            if(motorcur_file_.is_open()){
+                for (size_t i = 0; i < motors_.size(); ++i) {
+                    motorcur_file_ << joint_tau_[i];
+                    if(i < motors_.size() - 1){
+                        motorcur_file_ << ",";
+                    }else{
+                        motorcur_file_ << std::endl;
+                    }
                 }
             }
-        }
-        if(motorpos_file_.is_open()){
-            for (size_t i = 0; i < motors_.size(); ++i) {
-                motorpos_file_ << joint_q_[i];
-                if(i < motors_.size() - 1){
-                    motorpos_file_ << ",";
-                }else{
-                    motorpos_file_ << std::endl;
+            if(motorpos_file_.is_open()){
+                for (size_t i = 0; i < motors_.size(); ++i) {
+                    motorpos_file_ << joint_q_[i];
+                    if(i < motors_.size() - 1){
+                        motorpos_file_ << ",";
+                    }else{
+                        motorpos_file_ << std::endl;
+                    }
                 }
             }
         }
 
         // 足首駆動　位置司令をトルク司令に変換している
         // テスト用にコメントアウト
-        // if (!close_chain_joint_idx_.empty()){
-        //     Eigen::VectorXd q(2), vel(2), tau(2);
-        //     int idx1 = close_chain_joint_idx_[0];
-        //     int idx2 = close_chain_joint_idx_[1];
-        //     q << joint_q_[idx1], joint_q_[idx2];
-        //     vel << joint_vel_[idx1], joint_vel_[idx2];
-        //     tau << joint_tau_[idx1], joint_tau_[idx2];
-        //     ankle_decouple_->get_forwardQVT(q, vel, tau, true);
-        //     joint_q_[idx1] = q[0];
-        //     joint_q_[idx2] = q[1];
-        //     joint_vel_[idx1] = vel[0];
-        //     joint_vel_[idx2] = vel[1];
-        //     joint_tau_[idx1] = tau[0];
-        //     joint_tau_[idx2] = tau[1];
+        if (!close_chain_joint_idx_.empty()){
+            Eigen::VectorXd q(2), vel(2), tau(2);
+            int idx1 = close_chain_joint_idx_[0];
+            int idx2 = close_chain_joint_idx_[1];
+            q << joint_q_[idx1], joint_q_[idx2];
+            vel << joint_vel_[idx1], joint_vel_[idx2];
+            tau << joint_tau_[idx1], joint_tau_[idx2];
+            ankle_decouple_->get_forwardQVT(q, vel, tau, true);
+            joint_q_[idx1] = q[0];
+            joint_q_[idx2] = q[1];
+            joint_vel_[idx1] = vel[0];
+            joint_vel_[idx2] = vel[1];
+            joint_tau_[idx1] = tau[0];
+            joint_tau_[idx2] = tau[1];
         //     tau << robot_cfg_->kp_[close_chain_motor_idx_[0]] * (action[idx1] - q[0]) + robot_cfg_->kd_[close_chain_motor_idx_[0]] * (0.0f - vel[0]),
         //     robot_cfg_->kp_[close_chain_motor_idx_[1]] * (action[idx2] - q[1]) + robot_cfg_->kd_[close_chain_motor_idx_[1]] * (0.0f - vel[1]);
         //     ankle_decouple_->get_decoupleQVT(q, vel, tau, true);
         //     action[idx1] = tau[0];
         //     action[idx2] = tau[1];
             
-        //     idx1 = close_chain_joint_idx_[2];
-        //     idx2 = close_chain_joint_idx_[3];
-        //     q << joint_q_[idx1], joint_q_[idx2];
-        //     vel << joint_vel_[idx1], joint_vel_[idx2];
-        //     tau << joint_tau_[idx1], joint_tau_[idx2];
-        //     ankle_decouple_->get_forwardQVT(q, vel, tau, false);
-        //     joint_q_[idx1] = q[0];
-        //     joint_q_[idx2] = q[1];
-        //     joint_vel_[idx1] = vel[0];
-        //     joint_vel_[idx2] = vel[1];
-        //     joint_tau_[idx1] = tau[0];
-        //     joint_tau_[idx2] = tau[1];
+            idx1 = close_chain_joint_idx_[2];
+            idx2 = close_chain_joint_idx_[3];
+            q << joint_q_[idx1], joint_q_[idx2];
+            vel << joint_vel_[idx1], joint_vel_[idx2];
+            tau << joint_tau_[idx1], joint_tau_[idx2];
+            ankle_decouple_->get_forwardQVT(q, vel, tau, false);
+            joint_q_[idx1] = q[0];
+            joint_q_[idx2] = q[1];
+            joint_vel_[idx1] = vel[0];
+            joint_vel_[idx2] = vel[1];
+            joint_tau_[idx1] = tau[0];
+            joint_tau_[idx2] = tau[1];
         //     tau << robot_cfg_->kp_[close_chain_motor_idx_[2]] * (action[idx1] - q[0]) + robot_cfg_->kd_[close_chain_motor_idx_[2]] * (0.0f - vel[0]),
         //     robot_cfg_->kp_[close_chain_motor_idx_[3]] * (action[idx2] - q[1]) + robot_cfg_->kd_[close_chain_motor_idx_[3]] * (0.0f - vel[1]);
         //     ankle_decouple_->get_decoupleQVT(q, vel, tau, false);
         //     action[idx1] = tau[0];
         //     action[idx2] = tau[1];
-        // }
+        }
         if (!close_chain_joint_idx_.empty()){
             Eigen::VectorXd q(2), vel(2), tau(2);
             int idx1 = close_chain_joint_idx_[0];
