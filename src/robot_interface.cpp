@@ -196,6 +196,17 @@ void RobotInterface::invalidate_snapshot_target() {
     snapshot_target_.stamp = 0;
 }
 
+void RobotInterface::read_can_rx_times(std::vector<uint64_t>& times) const {
+    size_t motor = 0;
+    for (size_t i = 0; i < times.size(); ++i) {
+        uint64_t latest = 0;
+        for (long j = 0; j < motors_cfg_->motor_num_[i]; ++j, ++motor) {
+            latest = std::max(latest, motors_[motor]->get_motor_timestamp());
+        }
+        times[i] = latest;
+    }
+}
+
 void RobotInterface::cache_motor_feedback() {
     for (size_t i = 0; i < motor_feedback_.size(); ++i) {
         const auto stamp = snapshot_joint_stamps_valid_ ? snapshot_joint_stamps_[i] : 0;
@@ -234,6 +245,7 @@ void RobotInterface::apply_action(std::vector<float> action) {
             }
         });
 
+        motor_feedback_copy_ns_ = monotonic_ns();
         snapshot_joint_stamps_valid_ = joint_q_.size() == snapshot_joint_stamps_.size();
         cache_motor_feedback();
 

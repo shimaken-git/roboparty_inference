@@ -122,11 +122,18 @@ class RobotInterface {
         std::unique_lock<std::mutex> lock(joint_mutex_);
         return joint_tau_;
     }
-    std::vector<uint64_t> get_joint_time() {
+    const std::vector<std::string>& can_interfaces() const {
+        return motors_cfg_->motor_interface_;
+    }
+    void read_can_rx_times(std::vector<uint64_t>& times) const;
+    std::vector<uint64_t> get_joint_time(uint64_t* copy_time_ns = nullptr) {
         if (!is_init_.load()) {
             throw std::runtime_error("Motors not initialized");
         }
         std::unique_lock<std::mutex> lock(joint_mutex_);
+        if (copy_time_ns) {
+            *copy_time_ns = motor_feedback_copy_ns_;
+        }
         return joint_time_;
     }
     // BEGIN ankle frequency response test
@@ -189,6 +196,7 @@ class RobotInterface {
     std::mutex motors_mutex_, joint_mutex_;
     std::vector<float> joint_q_, joint_vel_, joint_tau_, motor_target_;
     std::vector<uint64_t> joint_time_;
+    uint64_t motor_feedback_copy_ns_ = 0; // Protected by joint_mutex_.
     std::vector<MotorDriver::Feedback> motor_feedback_; // Protected by joint_mutex_.
     void cache_motor_feedback();
     std::vector<int> close_chain_motor_idx_, close_chain_joint_idx_, motor2urdf_;

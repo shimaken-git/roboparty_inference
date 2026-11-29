@@ -279,6 +279,8 @@ class InferenceNode : public rclcpp::Node {
     std::vector<double> imu_correction_;
     Eigen::Quaternionf imu_correct_quat_;
 
+    std::atomic<uint64_t> control_loop_start_ns_{0}, control_loop_end_ns_{0};
+    std::vector<uint64_t> diagnostic_can_rx_ns_;
     std::ofstream act_file;
     std::ofstream obs_file;
     void write_inference_log_headers();
@@ -306,7 +308,16 @@ class InferenceNode : public rclcpp::Node {
     rclcpp::TimerBase::SharedPtr ankle_log_timer_;
 
     void finish_ankle_frequency_locked(const char* status);
-    void stop_ankle_test_locked(const char* reason);
+    struct AnkleStopDetails {
+        uint64_t time_ns = 0, policy_ns = 0, imu_ns = 0;
+        double up_z = 0, gyro_y = 0;
+        unsigned mode_flags = 0;
+        const char* failed_check = nullptr;
+    };
+    std::array<AnkleStopDetails, 16> ankle_stop_details_{}; // Protected by act_mutex_.
+    size_t ankle_stop_detail_count_ = 0;
+    void stop_ankle_test_locked(const char* reason, const AnkleStopDetails* details = nullptr);
+    void log_ankle_stop_details();
     void stop_ankle_test(const char* reason);
     void write_ankle_samples();
 

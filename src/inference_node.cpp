@@ -236,7 +236,12 @@ void InferenceNode::write_inference_log_headers() {
             policy.log_obs_indices.resize(columns.size(), -1);
         }
         obs_file << ",age_ms,error_ms,correction_ms,inference_interval_ns,inference_start_ns,inference_end_ns"
-                 << std::endl;
+                    ",motor_feedback_copy_ns,control_loop_start_ns,control_loop_end_ns,can_rx_sample_ns";
+        diagnostic_can_rx_ns_.resize(robot_->can_interfaces().size());
+        for (const auto& interface : robot_->can_interfaces()) {
+            obs_file << ',' << interface << "_last_motor_rx_ns";
+        }
+        obs_file << std::endl;
     }
 }
 
@@ -318,11 +323,26 @@ void InferenceNode::apply_action() {
                 const Eigen::Quaternionf q = imu_correct_quat_ * imu.orientation;
                 const auto up = q * Eigen::Vector3f::UnitZ();
                 const double gyro_y = imu.angular_velocity.y();
-                if (!fresh_ankle_sample(now, ankle_policy_stamp_) ||
-                    !fresh_ankle_sample(now, imu.timestamp_ns) || !(up.z() > std::cos(0.30)) ||
-                    !(std::abs(gyro_y) < 1.5) || is_test_.load() ||
-                    is_motion_policy_.load() || is_interrupt_.load() || is_teleop_.load()) {
-                    stop_ankle_test_locked("posture, gyro, stale data, or mode changed");
+                const unsigned mode_flags = (is_test_.load() ? 1u : 0u) |
+                    (is_motion_policy_.load() ? 2u : 0u) | (is_interrupt_.load() ? 4u : 0u) |
+                    (is_teleop_.load() ? 8u : 0u);
+                const char* failed_check = nullptr;
+                if (!fresh_ankle_sample(now, ankle_policy_stamp_)) {
+                    failed_check = "stale_policy";
+                } else if (!fresh_ankle_sample(now, imu.timestamp_ns)) {
+                    failed_check = "stale_imu";
+                } else if (!(up.z() > std::cos(0.30))) {
+                    failed_check = "posture";
+                } else if (!(std::abs(gyro_y) < 1.5)) {
+                    failed_check = "gyro";
+                } else if (mode_flags != 0) {
+                    failed_check = "mode_changed";
+                }
+                if (failed_check) {
+                    const AnkleStopDetails details{
+                        now, ankle_policy_stamp_, imu.timestamp_ns, up.z(), gyro_y, mode_flags, failed_check
+                    };
+                    stop_ankle_test_locked(failed_check, &details);
                 } else if (now >= begin && (now - begin) * 1e-9 < ankle_test_duration_s_) {
                     auto command = last_act_;
                     AnkleSample sample{};
@@ -396,6 +416,7 @@ void InferenceNode::control() {
     auto next_deadline = std::chrono::steady_clock::now();
     while(rclcpp::ok()){
         auto loop_start = std::chrono::steady_clock::now();
+        control_loop_start_ns_.store(monotonic_ns(), std::memory_order_relaxed);
         try {
             apply_action();
         } catch (const std::exception& e) {
@@ -403,6 +424,7 @@ void InferenceNode::control() {
             rclcpp::shutdown();
             return;
         }
+        control_loop_end_ns_.store(monotonic_ns(), std::memory_order_relaxed);
         next_deadline += period;
         auto loop_end = std::chrono::steady_clock::now();
         auto elapsed_time = std::chrono::duration_cast<std::chrono::microseconds>(loop_end - loop_start);
@@ -489,7 +511,15 @@ void InferenceNode::inference() {
             snapshot_dof_stamps_.fill(0);
             update_obs_segments(policy.obs_segments, policy.obs_layout);
             snapshot_main_dof_stamps_ = snapshot_dof_stamps_;
-            auto joint_times_ = robot_->get_joint_time();
+            uint64_t motor_copy_ns = 0;
+            auto joint_times_ = robot_->get_joint_time(&motor_copy_ns);
+            uint64_t can_rx_sample_ns = 0, control_start_ns = 0, control_end_ns = 0;
+            if (obs_file.is_open()) {
+                robot_->read_can_rx_times(diagnostic_can_rx_ns_);
+                can_rx_sample_ns = monotonic_ns();
+                control_end_ns = control_loop_end_ns_.load(std::memory_order_relaxed);
+                control_start_ns = control_loop_start_ns_.load(std::memory_order_relaxed);
+            }
             publish_imu();
             publish_joint_states();
             flatten_obs_segments(policy.obs_segments, policy.obs.begin());
@@ -547,7 +577,12 @@ void InferenceNode::inference() {
 
             if(obs_file.is_open()){
                 obs_file << age_ms << "," << error_ms << "," << correction_ms << "," << inference_interval_ns << ",";
-                obs_file << start_time << "," << end_time << std::endl;
+                obs_file << start_time << ',' << end_time << ',' << motor_copy_ns
+                         << ',' << control_start_ns << ',' << control_end_ns << ',' << can_rx_sample_ns;
+                for (const auto stamp : diagnostic_can_rx_ns_) {
+                    obs_file << ',' << stamp;
+                }
+                obs_file << std::endl;
             } 
             {
                 std::unique_lock<std::mutex> lock(act_mutex_);
@@ -670,9 +705,12 @@ void InferenceNode::finish_ankle_frequency_locked(const char* status) {
     }
 }
 
-void InferenceNode::stop_ankle_test_locked(const char* reason) {
+void InferenceNode::stop_ankle_test_locked(const char* reason, const AnkleStopDetails* details) {
     if (!ankle_test_active_.exchange(false)) {
         return;
+    }
+    if (details && ankle_stop_detail_count_ < ankle_stop_details_.size()) {
+        ankle_stop_details_[ankle_stop_detail_count_++] = *details;
     }
     if (reason) {
         finish_ankle_frequency_locked("interrupted");
@@ -687,7 +725,37 @@ void InferenceNode::stop_ankle_test(const char* reason) {
     stop_ankle_test_locked(reason);
 }
 
+void InferenceNode::log_ankle_stop_details() {
+    std::array<AnkleStopDetails, 16> pending;
+    size_t count;
+    {
+        std::scoped_lock lock(act_mutex_);
+        count = ankle_stop_detail_count_;
+        std::copy_n(ankle_stop_details_.begin(), count, pending.begin());
+        ankle_stop_detail_count_ = 0;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        const auto& detail = pending[i];
+        const auto age_ms = [&detail](uint64_t stamp) {
+            if (stamp == 0 || stamp > detail.time_ns) {
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            return (detail.time_ns - stamp) * 1e-6;
+        };
+        RCLCPP_WARN(get_logger(),
+            "Ankle stop detail: reason=%s monotonic_ns=%llu policy_stamp_ns=%llu imu_stamp_ns=%llu "
+            "policy_age_ms=%.3f imu_age_ms=%.3f age_max_ms=%.1f up_z=%.6f up_z_min=%.6f "
+            "gyro_y_rad_s=%.6f abs_gyro_y_max_rad_s=1.5 mode_flags=%u allowed_mode_flags=0 "
+            "(test=1 motion=2 interrupt=4 teleop=8)",
+            detail.failed_check, static_cast<unsigned long long>(detail.time_ns),
+            static_cast<unsigned long long>(detail.policy_ns), static_cast<unsigned long long>(detail.imu_ns),
+            age_ms(detail.policy_ns), age_ms(detail.imu_ns), ankle_freshness_ns * 1e-6,
+            detail.up_z, std::cos(0.30), detail.gyro_y, detail.mode_flags);
+    }
+}
+
 void InferenceNode::write_ankle_samples() {
+    log_ankle_stop_details();
     {
         std::scoped_lock lock(act_mutex_);
         ankle_samples_.swap(ankle_samples_to_write_);
