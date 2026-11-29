@@ -9,6 +9,7 @@
 namespace {
 constexpr uint64_t ankle_settle_ns = 3'000'000'000ULL;
 constexpr uint64_t ankle_freshness_ns = 50'000'000ULL;
+constexpr float ankle_motor_speed_limit = 3.0f;
 
 bool fresh_ankle_sample(uint64_t now, uint64_t stamp) {
     return stamp != 0 && now >= stamp && now - stamp <= ankle_freshness_ns;
@@ -358,16 +359,33 @@ void InferenceNode::apply_action() {
                     sample.gyro_y = gyro_y;
                     const auto motors = robot_->read_ankle_motor_feedback(ankle_motors_);
                     const auto joint_positions = robot_->get_joint_q();
-                    bool feedback_ok = true;
+                    const char* reason = nullptr;
+                    const char* failed_field = nullptr;
+                    int failed_index = -1;
+                    const auto reject = [&](const char* category, const char* field, int index = -1) {
+                        if (!reason) {
+                            reason = category;
+                            failed_field = field;
+                            failed_index = index;
+                        }
+                    };
                     for (size_t i = 0; i < motors.size(); ++i) {
                         const auto& motor = motors[i];
                         sample.motor_position[i] = motor.position;
                         sample.motor_velocity[i] = motor.velocity;
                         sample.motor_torque[i] = motor.torque;
                         sample.motor_stamps[i] = motor.timestamp_ns;
-                        feedback_ok = feedback_ok && fresh_ankle_sample(now, motor.timestamp_ns) &&
-                            std::isfinite(motor.position) && std::abs(motor.velocity) < 3.0f &&
-                            std::isfinite(motor.torque);
+                        if (!fresh_ankle_sample(now, motor.timestamp_ns)) {
+                            reject("feedback_invalid", "motor_timestamp", i);
+                        } else if (!std::isfinite(motor.position)) {
+                            reject("feedback_invalid", "motor_position", i);
+                        } else if (!std::isfinite(motor.velocity)) {
+                            reject("feedback_invalid", "motor_velocity", i);
+                        } else if (!(std::abs(motor.velocity) < ankle_motor_speed_limit)) {
+                            reject("motor_speed_limit", "motor_velocity", i);
+                        } else if (!std::isfinite(motor.torque)) {
+                            reject("feedback_invalid", "motor_torque", i);
+                        }
                     }
                     command[ankle_test_joints_[0]] += sample.input;
                     command[ankle_test_joints_[1]] += sample.input;
@@ -376,10 +394,20 @@ void InferenceNode::apply_action() {
                         sample.policy[i] = act_[joint];
                         sample.command[i] = command[joint];
                         sample.position[i] = joint_positions[joint];
-                        feedback_ok = feedback_ok && std::isfinite(command[joint]);
+                        if (!std::isfinite(command[joint])) {
+                            reject("feedback_invalid", "joint_command", i);
+                        }
                     }
-                    if (feedback_ok && ankle_samples_.size() < ankle_samples_.capacity() &&
-                        ankle_test_active_.load() && is_running_.load()) {
+                    const auto used = ankle_samples_.size();
+                    const auto capacity = ankle_samples_.capacity();
+                    const bool running = is_running_.load();
+                    if (used >= capacity) {
+                        reject("log_buffer_full", "sample_buffer");
+                    }
+                    if (!ankle_test_active_.load() || !running) {
+                        reject("mode_changed", "trial_inactive");
+                    }
+                    if (!reason) {
                         if (!ankle_measurement_started_) {
                             ankle_measurement_started_ = true;
                             RCLCPP_INFO(get_logger(), "Ankle sweep [%zu/%zu] %.3g Hz started (%.3g s)",
@@ -391,7 +419,17 @@ void InferenceNode::apply_action() {
                         robot_->apply_action(std::move(command));
                         return;
                     }
-                    stop_ankle_test_locked("feedback invalid, motor speed limit, or log buffer full");
+                    if (ankle_test_active_.exchange(false)) {
+                        if (rejected_ankle_count_ < rejected_ankle_samples_.size()) {
+                            rejected_ankle_samples_[rejected_ankle_count_++] = {
+                                sample, reason, failed_field, failed_index, ankle_frequency_index_,
+                                used, capacity, running, ankle_measurement_started_
+                            };
+                        } else {
+                            ++rejected_ankle_dropped_;
+                        }
+                        ankle_measurement_started_ = false;
+                    }
                 }
             }
             // END ankle frequency response test
@@ -754,8 +792,81 @@ void InferenceNode::log_ankle_stop_details() {
     }
 }
 
+void InferenceNode::write_rejected_ankle_samples() {
+    std::array<RejectedAnkleSample, 16> pending;
+    size_t count, dropped;
+    {
+        std::scoped_lock lock(act_mutex_);
+        count = rejected_ankle_count_;
+        dropped = rejected_ankle_dropped_;
+        std::copy_n(rejected_ankle_samples_.begin(), count, pending.begin());
+        rejected_ankle_count_ = rejected_ankle_dropped_ = 0;
+    }
+    if (dropped) {
+        RCLCPP_WARN(get_logger(), "Ankle rejection diagnostics dropped %zu events", dropped);
+    }
+    constexpr std::array<const char*, ankle_motors_.size()> motors{
+        "left_motor_a", "left_motor_b", "right_motor_a", "right_motor_b"
+    };
+    for (size_t i = 0; i < count; ++i) {
+        const auto& event = pending[i];
+        const auto& s = event.sample;
+        if (event.measurement_started) {
+            RCLCPP_INFO(get_logger(), "Ankle sweep [%zu/%zu] %.3g Hz ended (interrupted)",
+                        event.frequency_index + 1, ankle_frequencies_.size(), s.frequency);
+        }
+        RCLCPP_WARN(get_logger(),
+            "Ankle sweep ended (interrupted): %s check=%s index=%d monotonic_ns=%llu buffer=%zu/%zu",
+            event.reason, event.check, event.index, static_cast<unsigned long long>(s.stamp),
+            event.used, event.capacity);
+        const auto path = "ankle_frequency_response_rejected_" + std::to_string(s.run) +
+                          "_" + std::to_string(s.stamp) + ".csv";
+        std::ofstream file(path);
+        file << std::setprecision(12)
+             << "run,decision_time_ns,time_s,frequency_index,frequency_hz,reason,failed_check,failed_index,"
+                "buffer_used,buffer_capacity,inference_running,imu_time_ns,imu_gyro_y_rad_s,body_pitch_rad,"
+                "requested_test_rad,age_max_ms,abs_speed_limit_rad_s";
+        for (const auto* motor : motors) {
+            file << ',' << motor << "_time_ns," << motor << "_age_ms," << motor << "_fresh,"
+                 << motor << "_position_rad," << motor << "_velocity_rad_s," << motor << "_torque_estimate_nm,"
+                 << motor << "_valid," << motor << "_speed_ok";
+        }
+        for (const auto joint : ankle_test_joints_) {
+            const auto* name = robrobo_joint_names[joint];
+            file << ',' << name << "_policy_target_rad," << name << "_requested_rad," << name << "_angle_rad";
+        }
+        file << '\n' << s.run << ',' << s.stamp << ',' << (s.stamp - s.phase_start) * 1e-9 << ','
+             << event.frequency_index << ',' << s.frequency << ',' << event.reason << ',' << event.check
+             << ',' << event.index << ',' << event.used << ',' << event.capacity << ',' << event.inference_running
+             << ',' << s.imu_stamp << ',' << s.gyro_y << ',' << s.pitch << ',' << s.input
+             << ',' << ankle_freshness_ns * 1e-6 << ',' << ankle_motor_speed_limit;
+        for (size_t m = 0; m < motors.size(); ++m) {
+            const auto stamp = s.motor_stamps[m];
+            const auto age = stamp == 0 ? std::numeric_limits<double>::quiet_NaN() :
+                (static_cast<int64_t>(s.stamp) - static_cast<int64_t>(stamp)) * 1e-6;
+            const bool fresh = fresh_ankle_sample(s.stamp, stamp);
+            const bool valid = fresh && std::isfinite(s.motor_position[m]) &&
+                std::isfinite(s.motor_velocity[m]) && std::isfinite(s.motor_torque[m]);
+            const bool speed_ok = std::abs(s.motor_velocity[m]) < ankle_motor_speed_limit;
+            file << ',' << stamp << ',' << age << ',' << fresh << ',' << s.motor_position[m]
+                 << ',' << s.motor_velocity[m] << ',' << s.motor_torque[m] << ',' << valid << ',' << speed_ok;
+        }
+        for (size_t j = 0; j < ankle_test_joints_.size(); ++j) {
+            file << ',' << s.policy[j] << ',' << s.command[j] << ',' << s.position[j];
+        }
+        file << '\n';
+        file.close();
+        if (file) {
+            RCLCPP_INFO(get_logger(), "Rejected ankle sample CSV: %s", path.c_str());
+        } else {
+            RCLCPP_ERROR(get_logger(), "Failed to write rejected ankle sample CSV: %s", path.c_str());
+        }
+    }
+}
+
 void InferenceNode::write_ankle_samples() {
     log_ankle_stop_details();
+    write_rejected_ankle_samples();
     {
         std::scoped_lock lock(act_mutex_);
         ankle_samples_.swap(ankle_samples_to_write_);

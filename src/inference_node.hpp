@@ -296,6 +296,17 @@ class InferenceNode : public rclcpp::Node {
         std::array<float, ankle_test_joints_.size()> policy, command, position;
         std::array<float, 4> motor_position, motor_velocity, motor_torque;
     };
+    struct RejectedAnkleSample {
+        AnkleSample sample;
+        const char* reason;
+        const char* check;
+        int index;  // First failing motor or joint slot, or -1.
+        size_t frequency_index, used, capacity;
+        bool inference_running, measurement_started;
+    };
+    std::array<RejectedAnkleSample, 16> rejected_ankle_samples_{}; // Protected by act_mutex_.
+    size_t rejected_ankle_count_ = 0, rejected_ankle_dropped_ = 0;
+    void write_rejected_ankle_samples();
     double ankle_test_amplitude_, ankle_test_duration_s_;
     std::vector<double> ankle_frequencies_;
     bool ankle_chord_down_ = false; // Joy callback only
