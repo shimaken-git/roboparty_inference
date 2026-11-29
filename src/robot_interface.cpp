@@ -219,6 +219,10 @@ void RobotInterface::apply_action(std::vector<float> action) {
         return;
     }
 
+    const auto checkpoint = [this](uint64_t stage) {
+        control_checkpoint_.store((monotonic_ns() << 4) | stage, std::memory_order_relaxed);
+    };
+
     std::array<float, joint_snapshot::joint_count> joint_target;
     joint_target.fill(joint_snapshot::missing);
     if (action.size() == joint_target.size()) {
@@ -246,9 +250,11 @@ void RobotInterface::apply_action(std::vector<float> action) {
         });
 
         motor_feedback_copy_ns_ = monotonic_ns();
+        checkpoint(1);
         snapshot_joint_stamps_valid_ = joint_q_.size() == snapshot_joint_stamps_.size();
         cache_motor_feedback();
 
+        checkpoint(2); // Motor current CSV, including flush.
         if(motorcur_file_.is_open()){
             for (size_t i = 0; i < motors_.size(); ++i) {
                 motorcur_file_ << joint_tau_[i];
@@ -259,6 +265,7 @@ void RobotInterface::apply_action(std::vector<float> action) {
                 }
             }
         }
+        checkpoint(3); // Motor position CSV, including flush.
         if(motorpos_file_.is_open()){
             for (size_t i = 0; i < motors_.size(); ++i) {
                 motorpos_file_ << joint_q_[i];
@@ -270,6 +277,7 @@ void RobotInterface::apply_action(std::vector<float> action) {
             }
         }
 
+        checkpoint(4); // Feedback FK.
         // 足首のフィードバックを関節座標へ変換する。
         if (!close_chain_joint_idx_.empty()){
             Eigen::VectorXd q(2), vel(2), tau(2);
@@ -319,6 +327,7 @@ void RobotInterface::apply_action(std::vector<float> action) {
                 }
             }
         }
+        checkpoint(5); // Position target bounds and IK.
         if (!close_chain_joint_idx_.empty()){
             Eigen::VectorXd q(2), vel(2), tau(2);
             int idx1 = close_chain_joint_idx_[0];
@@ -365,6 +374,7 @@ void RobotInterface::apply_action(std::vector<float> action) {
         }
     }
 
+    checkpoint(6); // Target storage under motors_mutex_.
     {
         std::unique_lock<std::mutex> lock(motors_mutex_);
         for (size_t i = 0; i < motor_target_.size(); i++){
@@ -373,6 +383,7 @@ void RobotInterface::apply_action(std::vector<float> action) {
     }
 
     std::array<float, joint_snapshot::joint_count> sent_motor{};
+    checkpoint(7); // Motor workers enqueue the commands.
     exec_motors_parallel([this, &sent_motor](std::shared_ptr<MotorDriver>& motor, int idx) {
         // 足首はトルク制御になっているが、テスト用にすべて位置制御にする。
         // if (std::find(close_chain_motor_idx_.begin(), close_chain_motor_idx_.end(), idx) == close_chain_motor_idx_.end()){
@@ -386,7 +397,9 @@ void RobotInterface::apply_action(std::vector<float> action) {
         }
         motor->motor_mit_cmd(target, 0.0f, robot_cfg_->kp_[idx], robot_cfg_->kd_[idx], 0.0f);
     });
+    checkpoint(8); // Motor workers returned.
     record_snapshot_target(joint_target, sent_motor, "control");
+    checkpoint(9); // apply_action is about to return.
 }
 
 void RobotInterface::test_action() {

@@ -242,6 +242,8 @@ void InferenceNode::write_inference_log_headers() {
         for (const auto& interface : robot_->can_interfaces()) {
             obs_file << ',' << interface << "_last_motor_rx_ns";
         }
+        obs_file << ",checkpoint_entry_stage,checkpoint_entry_ns"
+                    ",checkpoint_after_read_stage,checkpoint_after_read_ns";
         obs_file << std::endl;
     }
 }
@@ -490,6 +492,7 @@ void InferenceNode::inference() {
     uint64_t previous_start_time = 0;
 
     while(rclcpp::ok()){
+        const auto checkpoint_at_entry = robot_->control_checkpoint();
         auto loop_start = std::chrono::steady_clock::now();
         // BEGIN ankle frequency response test
         if(!is_running_.load() || !robot_->is_init_.load()){
@@ -551,6 +554,7 @@ void InferenceNode::inference() {
             snapshot_main_dof_stamps_ = snapshot_dof_stamps_;
             uint64_t motor_copy_ns = 0;
             auto joint_times_ = robot_->get_joint_time(&motor_copy_ns);
+            const auto checkpoint_after_read = robot_->control_checkpoint();
             uint64_t can_rx_sample_ns = 0, control_start_ns = 0, control_end_ns = 0;
             if (obs_file.is_open()) {
                 robot_->read_can_rx_times(diagnostic_can_rx_ns_);
@@ -620,6 +624,8 @@ void InferenceNode::inference() {
                 for (const auto stamp : diagnostic_can_rx_ns_) {
                     obs_file << ',' << stamp;
                 }
+                obs_file << ',' << (checkpoint_at_entry & 0xF) << ',' << (checkpoint_at_entry >> 4)
+                         << ',' << (checkpoint_after_read & 0xF) << ',' << (checkpoint_after_read >> 4);
                 obs_file << std::endl;
             } 
             {

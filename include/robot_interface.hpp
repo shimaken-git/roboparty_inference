@@ -60,6 +60,9 @@ class RobotInterface {
     };
 
     void apply_action(std::vector<float> action);
+    uint64_t control_checkpoint() const {
+        return control_checkpoint_.load(std::memory_order_relaxed);
+    }
     void test_action();
     void init_motors();
     void deinit_motors();
@@ -196,6 +199,8 @@ class RobotInterface {
     std::mutex motors_mutex_, joint_mutex_;
     std::vector<float> joint_q_, joint_vel_, joint_tau_, motor_target_;
     std::vector<uint64_t> joint_time_;
+    // CLOCK_MONOTONIC nanoseconds in the upper bits, stage in the low four bits.
+    std::atomic<uint64_t> control_checkpoint_{0};
     uint64_t motor_feedback_copy_ns_ = 0; // Protected by joint_mutex_.
     std::vector<MotorDriver::Feedback> motor_feedback_; // Protected by joint_mutex_.
     void cache_motor_feedback();
