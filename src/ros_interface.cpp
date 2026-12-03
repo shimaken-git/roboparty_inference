@@ -21,6 +21,7 @@ void InferenceNode::load_config() {
     ankle_test_duration_s_ = this->declare_parameter<double>("ankle_test_duration_s", 20.0);
     ankle_frequencies_ = this->declare_parameter<std::vector<double>>(
         "ankle_test_frequencies_hz", {0.5, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0});
+    ankle_test_note_ = this->declare_parameter<std::string>("ankle_test_note", "");
     const auto ankle_mode = this->declare_parameter<std::string>("ankle_test_mode", "stepped");
     if (ankle_mode != "stepped" && ankle_mode != "chirp") {
         throw std::invalid_argument("ankle_test_mode must be stepped or chirp");

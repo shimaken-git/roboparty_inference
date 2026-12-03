@@ -62,6 +62,7 @@ class RobotInterface {
     };
 
     void apply_action(std::vector<float> action);
+    void apply_action_in_place(std::vector<float>& action);
     void test_action();
     void init_motors();
     void deinit_motors();
@@ -77,15 +78,20 @@ class RobotInterface {
         std::unique_lock<std::mutex> lock(joint_mutex_);
         return joint_q_;
     }
-    // Indices are in URDF order. Values remain in signed motor coordinates.
-    std::array<MotorDriver::Feedback, 4> read_ankle_motor_feedback(
-        const std::array<size_t, 4>& indices) {
+    // One read of the same signed feedback used by the existing ankle test.
+    template<size_t N>
+    void read_test_motor_feedback(const std::array<size_t, N>& indices,
+                                  std::array<MotorDriver::Feedback, N>& feedback,
+                                  std::array<bool, N>& coherent) {
         std::scoped_lock lock(joint_mutex_);
-        std::array<MotorDriver::Feedback, 4> feedback{};
-        for (size_t i = 0; i < indices.size(); ++i) {
-            feedback[i] = motor_feedback_.at(indices[i]);
+        for (size_t i = 0; i < N; ++i) {
+            feedback[i] = motor_feedback_[indices[i]];
+            coherent[i] = motor_feedback_coherent_[indices[i]];
         }
-        return feedback;
+    }
+    std::pair<double, double> configured_motor_gains(size_t urdf_index) const {
+        const size_t motor = robot_cfg_->urdf2motor_.at(urdf_index);
+        return {robot_cfg_->kp_.at(motor), robot_cfg_->kd_.at(motor)};
     }
     std::vector<float> get_joint_vel() {
         if (!is_init_.load()) {
@@ -127,13 +133,25 @@ class RobotInterface {
         Eigen::Quaternionf orientation;
         Eigen::Vector3f angular_velocity;
         uint64_t timestamp_ns;
+        Eigen::Vector3f acceleration;
+        uint64_t orientation_ns, gyro_ns, acceleration_ns;
     };
 
     // The control thread reads into local storage while policy inference uses its own buffers.
     ImuSample read_imu_sample() const {
+        IMUDriver::TimedSample sample{};
+        if (imu_ && imu_->read_timed_sample(sample)) {
+            const auto& raw = sample.quat;
+            const auto orientation = (Eigen::Quaternionf(raw[0], raw[1], raw[2], raw[3]) *
+                                      extrinsic_q_inv_).normalized();
+            return {orientation, extrinsic_R_mat_ * Eigen::Map<const Eigen::Vector3f>(sample.gyro.data()),
+                    sample.timestamp_ns,
+                    extrinsic_R_mat_ * Eigen::Map<const Eigen::Vector3f>(sample.acceleration.data()),
+                    sample.orientation_ns, sample.gyro_ns, sample.acceleration_ns};
+        }
         const auto orientation = read_body_quat();
         const auto timestamp = imu_->get_timestamp();
-        return {orientation, read_body_ang_vel(), timestamp};
+        return {orientation, read_body_ang_vel(), timestamp, Eigen::Vector3f::Zero(), 0, 0, 0};
     }
 
     // END ankle frequency response test
@@ -160,6 +178,7 @@ class RobotInterface {
     std::vector<float> joint_q_, joint_vel_, joint_tau_, motor_target_;
     std::vector<uint64_t> joint_time_;
     std::vector<MotorDriver::Feedback> motor_feedback_; // Protected by joint_mutex_.
+    std::vector<uint8_t> motor_feedback_coherent_;
     std::vector<int> close_chain_motor_idx_, close_chain_joint_idx_, motor2urdf_;
 
     std::vector<double> joint_limits_;

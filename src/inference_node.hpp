@@ -101,6 +101,7 @@ class InferenceNode : public rclcpp::Node {
         obs_file.open("observations.csv");
         write_inference_log_headers();
         // BEGIN ankle frequency response test
+        ankle_command_.resize(joint_num_);
         ankle_samples_.reserve(ankle_sample_capacity_);
         ankle_samples_to_write_.reserve(ankle_sample_capacity_);
         // END ankle frequency response test
@@ -256,8 +257,16 @@ class InferenceNode : public rclcpp::Node {
 
     // BEGIN ankle frequency response test
     // ROBROBO_FULL URDF indices: both ankle pitch axes point in the same direction.
-    static constexpr std::array<size_t, 4> ankle_motors_{4, 5, 10, 11};
-    static constexpr std::array<size_t, 8> ankle_test_joints_{4, 10, 5, 11, 0, 6, 3, 9};
+    // The first eight entries follow the legacy CSV order.
+    static constexpr std::array<size_t, 13> ankle_test_joints_{4, 10, 5, 11, 0, 6, 3, 9, 1, 7, 2, 8, 12};
+    static constexpr std::array<const char*, ankle_test_joints_.size()> ankle_test_joint_names_{
+        "left_ankle_pitch", "right_ankle_pitch", "left_ankle_roll", "right_ankle_roll",
+        "left_thigh_pitch", "right_thigh_pitch", "left_knee", "right_knee",
+        "left_thigh_roll", "right_thigh_roll", "left_thigh_yaw", "right_thigh_yaw", "torso"
+    };
+    static constexpr size_t ankle_axis_count_ = 4;
+    static constexpr size_t ankle_legacy_joint_count_ = 8;
+    static constexpr size_t direct_test_joint_count_ = ankle_test_joints_.size() - ankle_axis_count_;
     // One 120 s sweep at the 3 ms control period, plus headroom, in each buffer.
     static constexpr size_t ankle_sample_capacity_ = 45'000;
     struct AnkleSample {
@@ -266,7 +275,17 @@ class InferenceNode : public rclcpp::Node {
         double frequency, input, gyro_y, pitch, phase;
         std::array<float, ankle_test_joints_.size()> policy, command, position;
         std::array<float, 4> motor_position, motor_velocity, motor_torque;
+        uint64_t imu_orientation_ns, imu_gyro_ns, imu_acceleration_ns, policy_stamp;
+        std::array<float, 4> body_quat_wxyz;
+        std::array<float, 3> gyro, acceleration;
+        std::array<float, direct_test_joint_count_> velocity, torque;
+        std::array<uint64_t, direct_test_joint_count_> joint_stamps;
+        int policy_index;
+        uint8_t coherent_ankle_motors;
     };
+    std::vector<float> ankle_command_;
+    std::string ankle_test_note_;
+    int ankle_policy_index_ = 0;
     double ankle_test_amplitude_, ankle_test_duration_s_;
     std::vector<double> ankle_frequencies_;
     bool ankle_chirp_;
@@ -277,12 +296,17 @@ class InferenceNode : public rclcpp::Node {
     size_t ankle_frequency_index_ = 0;
     bool ankle_measurement_started_ = false; // Protected by act_mutex_.
     std::vector<AnkleSample> ankle_samples_, ankle_samples_to_write_; // producer protected by act_mutex_
+    // Progress is tracked by the CSV writer only.
+    uint64_t ankle_progress_run_ = 0;
+    int ankle_progress_hz_ = 0;
+    uint64_t ankle_file_run_ = 0;
     std::ofstream ankle_file_;
     rclcpp::TimerBase::SharedPtr ankle_log_timer_;
 
     void finish_ankle_frequency_locked(const char* status);
     void stop_ankle_test_locked(const char* reason);
     void stop_ankle_test(const char* reason);
+    bool open_ankle_log(const AnkleSample& first);
     void write_ankle_samples();
 
     // END ankle frequency response test

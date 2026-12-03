@@ -109,6 +109,7 @@ RobotInterface::RobotInterface(const std::string& config_file) {
     joint_tau_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
     joint_time_ = std::vector<uint64_t>(motors_cfg_->motor_id_.size(), 0);
     motor_feedback_.resize(joint_q_.size());
+    motor_feedback_coherent_.resize(joint_q_.size());
     motor_target_ = std::vector<float>(motors_cfg_->motor_id_.size(), 0.0);
 
     if constexpr (log_motor_csv_) {
@@ -137,6 +138,10 @@ void RobotInterface::load_joint_limits(std::vector<double> limits){
 }
 
 void RobotInterface::apply_action(std::vector<float> action) {
+    apply_action_in_place(action);
+}
+
+void RobotInterface::apply_action_in_place(std::vector<float>& action) {
     if(!is_init_.load()){
         return;
     }
@@ -144,10 +149,13 @@ void RobotInterface::apply_action(std::vector<float> action) {
     {
         std::unique_lock<std::mutex> lock(joint_mutex_);
         exec_motors_parallel([this](std::shared_ptr<MotorDriver>& motor, int idx) {
-            joint_q_[motor2urdf_[idx]] = motor->get_motor_pos() * robot_cfg_->motor_sign_[idx];
-            joint_vel_[motor2urdf_[idx]] = motor->get_motor_spd() * robot_cfg_->motor_sign_[idx];
-            joint_tau_[motor2urdf_[idx]] = motor->get_motor_current() * robot_cfg_->motor_sign_[idx];
-            joint_time_[motor2urdf_[idx]] = motor->get_motor_timestamp();
+            const auto joint = motor2urdf_[idx];
+            const auto sequence = motor->feedback_sequence();
+            joint_q_[joint] = motor->get_motor_pos() * robot_cfg_->motor_sign_[idx];
+            joint_vel_[joint] = motor->get_motor_spd() * robot_cfg_->motor_sign_[idx];
+            joint_tau_[joint] = motor->get_motor_current() * robot_cfg_->motor_sign_[idx];
+            joint_time_[joint] = motor->get_motor_timestamp();
+            motor_feedback_coherent_[joint] = sequence % 2 == 0 && sequence == motor->feedback_sequence();
             if (motor->get_response_count() > offline_threshold_) {
                 throw std::runtime_error("Motor id " + std::to_string(motors_cfg_->motor_id_[idx]) + " offline");
             }

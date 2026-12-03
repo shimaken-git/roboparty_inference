@@ -80,6 +80,33 @@ target_include_directories(${PROJECT_NAME}_node
   ${ONNXRUNTIME_INCLUDE_DIR}
   ${CNPY_INCLUDE_DIR}
 )
+# Capture the source revision at configure time, including for runs outside the checkout.
+execute_process(
+  COMMAND git rev-parse HEAD
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  RESULT_VARIABLE inference_git_result
+  OUTPUT_VARIABLE inference_git_commit
+  OUTPUT_STRIP_TRAILING_WHITESPACE
+  ERROR_QUIET)
+if(NOT inference_git_result STREQUAL "0")
+  set(inference_git_commit "unknown")
+endif()
+execute_process(
+  COMMAND git diff --quiet HEAD --
+  WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+  RESULT_VARIABLE inference_git_diff_result
+  ERROR_QUIET)
+if(inference_git_diff_result STREQUAL "0")
+  set(inference_git_dirty "false")
+elseif(inference_git_diff_result STREQUAL "1")
+  set(inference_git_dirty "true")
+else()
+  set(inference_git_dirty "unknown")
+endif()
+target_compile_definitions(${PROJECT_NAME}_node PRIVATE
+  INFERENCE_GIT_COMMIT="${inference_git_commit}"
+  INFERENCE_GIT_DIRTY="${inference_git_dirty}")
+
 target_link_libraries(${PROJECT_NAME}_node PUBLIC ${PUBLIC_DEPENDENCIES} utils robot)
 ament_target_dependencies(${PROJECT_NAME}_node PUBLIC rclcpp sensor_msgs geometry_msgs std_srvs)
 

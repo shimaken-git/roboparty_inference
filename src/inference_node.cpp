@@ -4,6 +4,9 @@
 // BEGIN ankle frequency response test
 #include "utils/close_chain_mapping.hpp"
 #include <iomanip>
+#include <cerrno>
+#include <fcntl.h>
+#include <unistd.h>
 #include <limits>
 
 namespace {
@@ -13,6 +16,27 @@ constexpr uint64_t ankle_freshness_ns = 50'000'000ULL;
 
 bool fresh_ankle_sample(uint64_t now, uint64_t stamp) {
     return stamp != 0 && now >= stamp && now - stamp <= ankle_freshness_ns;
+}
+
+// Reserve a new filename before opening the stream so an earlier run cannot be truncated.
+int reserve_log_path(const std::string& path) {
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        return errno;
+    }
+    ::close(fd);
+    return 0;
+}
+
+void write_csv_field(std::ostream& file, const std::string& value) {
+    file << '"';
+    for (const char c : value) {
+        if (c == '"') {
+            file << '"';
+        }
+        file << c;
+    }
+    file << '"';
 }
 }
 // END ankle frequency response test
@@ -324,7 +348,8 @@ void InferenceNode::apply_action() {
                     is_motion_policy_.load() || is_interrupt_.load() || is_teleop_.load()) {
                     stop_ankle_test_locked("posture, gyro, stale data, or mode changed");
                 } else if (now >= begin && (now - begin) * 1e-9 < ankle_test_duration_s_) {
-                    auto command = last_act_;
+                    auto& command = ankle_command_;
+                    std::copy(last_act_.begin(), last_act_.end(), command.begin());
                     AnkleSample sample{};
                     sample.stamp = now;
                     sample.imu_stamp = imu.timestamp_ns;
@@ -350,15 +375,27 @@ void InferenceNode::apply_action() {
                     const auto forward = q * Eigen::Vector3f::UnitX();
                     sample.pitch = std::atan2(-forward.z(), std::hypot(forward.x(), forward.y()));
                     sample.gyro_y = gyro_y;
-                    const auto positions = robot_->get_joint_q();
-                    const auto motors = robot_->read_ankle_motor_feedback(ankle_motors_);
+                    sample.body_quat_wxyz = {q.w(), q.x(), q.y(), q.z()};
+                    sample.gyro = {imu.angular_velocity.x(), imu.angular_velocity.y(), imu.angular_velocity.z()};
+                    sample.acceleration = {imu.acceleration.x(), imu.acceleration.y(), imu.acceleration.z()};
+                    sample.imu_orientation_ns = imu.orientation_ns;
+                    sample.imu_gyro_ns = imu.gyro_ns;
+                    sample.imu_acceleration_ns = imu.acceleration_ns;
+                    sample.policy_stamp = ankle_policy_stamp_;
+                    sample.policy_index = ankle_policy_index_;
+                    std::array<MotorDriver::Feedback, ankle_test_joints_.size()> motors;
+                    std::array<bool, ankle_test_joints_.size()> coherent;
+                    robot_->read_test_motor_feedback(ankle_test_joints_, motors, coherent);
                     bool feedback_ok = true;
-                    for (size_t i = 0; i < motors.size(); ++i) {
-                        const auto& motor = motors[i];
+                    // Preserve the legacy left A/B, right A/B order and safety inputs.
+                    constexpr std::array<size_t, ankle_axis_count_> motor_order{0, 2, 1, 3};
+                    for (size_t i = 0; i < motor_order.size(); ++i) {
+                        const auto& motor = motors[motor_order[i]];
                         sample.motor_position[i] = motor.position;
                         sample.motor_velocity[i] = motor.velocity;
                         sample.motor_torque[i] = motor.torque;
                         sample.motor_stamps[i] = motor.timestamp_ns;
+                        sample.coherent_ankle_motors |= static_cast<uint8_t>(coherent[motor_order[i]]) << i;
                         feedback_ok = feedback_ok && fresh_ankle_sample(now, motor.timestamp_ns) &&
                             std::isfinite(motor.position) && std::abs(motor.velocity) < 3.0f &&
                             std::isfinite(motor.torque);
@@ -369,8 +406,16 @@ void InferenceNode::apply_action() {
                         const size_t joint = ankle_test_joints_[i];
                         sample.policy[i] = act_[joint];
                         sample.command[i] = command[joint];
-                        sample.position[i] = positions[joint];
-                        feedback_ok = feedback_ok && std::isfinite(command[joint]);
+                        sample.position[i] = motors[i].position;
+                        if (i < ankle_legacy_joint_count_) {
+                            feedback_ok = feedback_ok && std::isfinite(command[joint]);
+                        }
+                    }
+                    for (size_t i = 0; i < direct_test_joint_count_; ++i) {
+                        const auto& motor = motors[i + ankle_axis_count_];
+                        sample.velocity[i] = motor.velocity;
+                        sample.torque[i] = motor.torque;
+                        sample.joint_stamps[i] = coherent[i + ankle_axis_count_] ? motor.timestamp_ns : 0;
                     }
                     if (feedback_ok && ankle_samples_.size() < ankle_samples_.capacity() &&
                         ankle_test_active_.load() && is_running_.load()) {
@@ -382,7 +427,7 @@ void InferenceNode::apply_action() {
                         }
                         ankle_samples_.push_back(sample);
                         lock.unlock();
-                        robot_->apply_action(std::move(command));
+                        robot_->apply_action_in_place(command);
                         return;
                     }
                     stop_ankle_test_locked("feedback invalid, motor speed limit, or log buffer full");
@@ -631,6 +676,7 @@ void InferenceNode::inference() {
                         Eigen::Quaternionf(quat_buffer_[0], quat_buffer_[1], quat_buffer_[2], quat_buffer_[3]);
                     const auto up = q * Eigen::Vector3f::UnitZ();
                     ankle_policy_stamp_ = monotonic_ns();
+                    ankle_policy_index_ = active_policy_idx_;
                     const bool standing = up.z() > std::cos(0.30) && std::abs(ang_vel_buffer_[1]) < 1.5 &&
                         fresh_ankle_sample(ankle_policy_stamp_, robot_->imu_timestamp_.load()) &&
                         std::all_of(act_.begin(), act_.end(), [](float v) { return std::isfinite(v); });
@@ -701,6 +747,122 @@ void InferenceNode::stop_ankle_test(const char* reason) {
     stop_ankle_test_locked(reason);
 }
 
+bool InferenceNode::open_ankle_log(const AnkleSample& first) {
+    if (ankle_file_.is_open()) {
+        ankle_file_.close();
+        if (!ankle_file_) {
+            return false;
+        }
+    }
+    const std::string run = std::to_string(first.run);
+    std::string path, metadata_path;
+    for (size_t suffix = 0; ; ++suffix) {
+        const std::string stem = suffix == 0 ? run : run + "_" + std::to_string(suffix);
+        path = "ankle_frequency_response_" + stem + ".csv";
+        metadata_path = "ankle_test_metadata_" + stem + ".csv";
+        std::error_code error;
+        if (std::filesystem::exists(metadata_path, error)) {
+            continue;
+        }
+        if (error) {
+            return false;
+        }
+        const int result = reserve_log_path(path);
+        if (result == EEXIST) {
+            continue;
+        }
+        if (result != 0 || reserve_log_path(metadata_path) != 0) {
+            return false;
+        }
+        break;
+    }
+    ankle_file_.open(path, std::ios::app);
+    if (!ankle_file_) {
+        return false;
+    }
+
+    std::ofstream metadata(metadata_path, std::ios::app);
+    metadata << std::setprecision(12) << "key,value\n"
+        << "run," << first.run << '\n'
+        << "mode," << (ankle_chirp_ ? "chirp" : "stepped") << '\n'
+        << "amplitude_rad," << ankle_test_amplitude_ << '\n'
+        << "duration_s," << ankle_test_duration_s_ << '\n'
+        << "settle_s," << ankle_settle_ns * 1e-9 << '\n'
+        << "motor_period_us," << static_cast<long long>(dt_ * 1000000) << '\n'
+        << "inference_period_us," << static_cast<long long>(dt_ * 1000 * 1000 * decimation_) << '\n'
+        << "policy_index," << first.policy_index << '\n'
+        << "policy_model,";
+    write_csv_field(metadata, std::filesystem::path(policies_.at(first.policy_index).model_path).filename().string());
+    metadata << "\ngit_commit," << INFERENCE_GIT_COMMIT
+        << "\ngit_tracked_worktree_dirty," << INFERENCE_GIT_DIRTY << "\nnote,";
+    write_csv_field(metadata, ankle_test_note_);
+    metadata << '\n';
+    if (ankle_chirp_) {
+        metadata << "chirp_start_hz," << ankle_chirp_start_hz_ << '\n'
+            << "chirp_end_hz," << ankle_chirp_end_hz_ << '\n'
+            << "chirp_direction," << (ankle_chirp_end_hz_ < ankle_chirp_start_hz_ ? "DOWN" :
+                                       ankle_chirp_end_hz_ > ankle_chirp_start_hz_ ? "UP" : "CONSTANT") << '\n'
+            << "chirp_ramp_s," << std::min(1.0, ankle_test_duration_s_ * 0.5) << '\n';
+    } else {
+        metadata << "stepped_frequencies_hz,";
+        std::ostringstream frequencies;
+        frequencies << std::setprecision(12);
+        for (size_t i = 0; i < ankle_frequencies_.size(); ++i) {
+            if (i != 0) {
+                frequencies << ',';
+            }
+            frequencies << ankle_frequencies_[i];
+        }
+        write_csv_field(metadata, frequencies.str());
+        metadata << '\n';
+    }
+
+    constexpr std::array<const char*, ankle_axis_count_> ankle_motor_names{
+        "left_ankle_motor_a", "right_ankle_motor_a", "left_ankle_motor_b", "right_ankle_motor_b"
+    };
+    for (size_t i = 0; i < ankle_test_joints_.size(); ++i) {
+        const auto [kp, kd] = robot_->configured_motor_gains(ankle_test_joints_[i]);
+        const auto* name = i < ankle_axis_count_ ? ankle_motor_names[i] : ankle_test_joint_names_[i];
+        metadata << name << "_kp," << kp << '\n' << name << "_kd," << kd << '\n';
+    }
+    metadata.close();
+    if (!metadata) {
+        return false;
+    }
+
+    ankle_file_ << std::setprecision(12)
+        << "run,command_time_ns,time_s,frequency_hz,test_rad,imu_time_ns,imu_gyro_y_rad_s,body_pitch_rad";
+    for (size_t i = 0; i < ankle_legacy_joint_count_; ++i) {
+        const auto* joint = ankle_test_joint_names_[i];
+        ankle_file_ << ',' << joint << "_policy_target_rad," << joint << "_command_rad," << joint << "_angle_rad";
+    }
+    ankle_file_ << ",left_ankle_pitch_velocity_rad_s,right_ankle_pitch_velocity_rad_s"
+        ",left_ankle_roll_velocity_rad_s,right_ankle_roll_velocity_rad_s"
+        ",left_ankle_pitch_estimated_torque_nm,right_ankle_pitch_estimated_torque_nm"
+        ",left_ankle_roll_estimated_torque_nm,right_ankle_roll_estimated_torque_nm"
+        ",left_motor_a_time_ns,left_motor_b_time_ns,right_motor_a_time_ns,right_motor_b_time_ns"
+        ",instantaneous_frequency_hz,excitation_phase_rad"
+        ",imu_gyro_x_rad_s,imu_gyro_z_rad_s,body_roll_rad,body_yaw_rad"
+        ",body_quat_w,body_quat_x,body_quat_y,body_quat_z"
+        ",imu_acc_x_m_s2,imu_acc_y_m_s2,imu_acc_z_m_s2"
+        ",projected_gravity_x,projected_gravity_y,projected_gravity_z"
+        ",imu_orientation_time_ns,imu_gyro_time_ns,imu_acc_time_ns,policy_output_time_ns";
+    for (size_t i = 0; i < ankle_test_joints_.size(); ++i) {
+        const auto* joint = ankle_test_joint_names_[i];
+        if (i >= ankle_legacy_joint_count_) {
+            ankle_file_ << ',' << joint << "_policy_target_rad," << joint << "_command_rad," << joint << "_angle_rad";
+        }
+        if (i >= ankle_axis_count_) {
+            ankle_file_ << ',' << joint << "_velocity_rad_s," << joint << "_estimated_torque_nm";
+        }
+        ankle_file_ << ',' << joint << "_time_ns";
+    }
+    ankle_file_ << '\n';
+    ankle_file_run_ = first.run;
+    RCLCPP_INFO(get_logger(), "Ankle sweep CSV: %s", path.c_str());
+    return ankle_file_.good();
+}
+
 void InferenceNode::write_ankle_samples() {
     {
         std::scoped_lock lock(act_mutex_);
@@ -710,30 +872,26 @@ void InferenceNode::write_ankle_samples() {
         ankle_samples_to_write_.clear();
         return;
     }
-    if (!ankle_file_.is_open()) {
-        const std::string path = "ankle_frequency_response_" +
-            std::to_string(ankle_samples_to_write_.front().run) + ".csv";
-        ankle_file_.open(path);
-        ankle_file_ << std::setprecision(12)
-            << "run,command_time_ns,time_s,frequency_hz,test_rad,imu_time_ns,imu_gyro_y_rad_s,body_pitch_rad";
-        constexpr std::array<const char*, ankle_test_joints_.size()> joints{
-            "left_ankle_pitch", "right_ankle_pitch", "left_ankle_roll", "right_ankle_roll",
-            "left_thigh_pitch", "right_thigh_pitch", "left_knee", "right_knee"
-        };
-        for (const auto* joint : joints) {
-            ankle_file_ << ',' << joint << "_policy_target_rad," << joint << "_command_rad," << joint << "_angle_rad";
-        }
-        ankle_file_ << ",left_ankle_pitch_velocity_rad_s,right_ankle_pitch_velocity_rad_s"
-            ",left_ankle_roll_velocity_rad_s,right_ankle_roll_velocity_rad_s"
-            ",left_ankle_pitch_estimated_torque_nm,right_ankle_pitch_estimated_torque_nm"
-            ",left_ankle_roll_estimated_torque_nm,right_ankle_roll_estimated_torque_nm"
-            ",left_motor_a_time_ns,left_motor_b_time_ns,right_motor_a_time_ns,right_motor_b_time_ns"
-            ",instantaneous_frequency_hz,excitation_phase_rad\n";
-        RCLCPP_INFO(get_logger(), "Ankle sweep CSV: %s", path.c_str());
-    }
     Decouple mapping;
+    const bool descending = ankle_chirp_end_hz_ < ankle_chirp_start_hz_;
+    bool write_ok = true;
     for (const auto& s : ankle_samples_to_write_) {
-        ankle_file_ << s.run << ',' << s.stamp << ',' << (s.stamp - s.phase_start) * 1e-9 << ','
+        if ((!ankle_file_.is_open() || s.run != ankle_file_run_) && !open_ankle_log(s)) {
+            write_ok = false;
+            break;
+        }
+        const double elapsed = (s.stamp - s.phase_start) * 1e-9;
+        if (ankle_chirp_) {
+            const int whole_hz = static_cast<int>(
+                descending ? std::ceil(s.frequency) : std::floor(s.frequency));
+            if (s.run != ankle_progress_run_ || whole_hz != ankle_progress_hz_) {
+                ankle_progress_run_ = s.run;
+                ankle_progress_hz_ = whole_hz;
+                RCLCPP_INFO(get_logger(), "Ankle chirp: %.2f Hz (%.1f / %.1f s)",
+                    s.frequency, elapsed, ankle_test_duration_s_);
+            }
+        }
+        ankle_file_ << s.run << ',' << s.stamp << ',' << elapsed << ','
             << s.frequency << ',' << s.input << ',' << s.imu_stamp << ',' << s.gyro_y << ',' << s.pitch;
         auto position = s.position;
         std::array<double, 4> velocity{}, torque{};
@@ -758,7 +916,7 @@ void InferenceNode::write_ankle_samples() {
                 torque[joint] = effort[axis];
             }
         }
-        for (size_t i = 0; i < ankle_test_joints_.size(); ++i) {
+        for (size_t i = 0; i < ankle_legacy_joint_count_; ++i) {
             ankle_file_ << ',' << s.policy[i] << ',' << s.command[i] << ',' << position[i];
         }
         for (double value : velocity) {
@@ -770,10 +928,50 @@ void InferenceNode::write_ankle_samples() {
         for (auto t : s.motor_stamps) {
             ankle_file_ << ',' << t;
         }
-        ankle_file_ << ',' << s.frequency << ',' << s.phase << '\n';
+        ankle_file_ << ',' << s.frequency << ',' << s.phase;
+        const double missing = std::numeric_limits<double>::quiet_NaN();
+        const auto& quat = s.body_quat_wxyz;
+        const Eigen::Quaternionf q(quat[0], quat[1], quat[2], quat[3]);
+        const Eigen::Matrix3f rotation = q.toRotationMatrix();
+        const auto gravity = q.inverse() * (-Eigen::Vector3f::UnitZ());
+        ankle_file_ << ',' << (s.imu_gyro_ns ? s.gyro[0] : missing)
+            << ',' << (s.imu_gyro_ns ? s.gyro[2] : missing)
+            << ',' << (s.imu_orientation_ns ? std::atan2(rotation(2, 1), rotation(2, 2)) : missing)
+            << ',' << (s.imu_orientation_ns ? std::atan2(rotation(1, 0), rotation(0, 0)) : missing);
+        for (float component : quat) {
+            ankle_file_ << ',' << (s.imu_orientation_ns ? component : missing);
+        }
+        for (float component : s.acceleration) {
+            ankle_file_ << ',' << (s.imu_acceleration_ns ? component : missing);
+        }
+        for (int axis = 0; axis < gravity.size(); ++axis) {
+            ankle_file_ << ',' << (s.imu_orientation_ns ? gravity[axis] : missing);
+        }
+        ankle_file_ << ',' << s.imu_orientation_ns << ',' << s.imu_gyro_ns
+            << ',' << s.imu_acceleration_ns << ',' << s.policy_stamp;
+        for (size_t i = 0; i < ankle_test_joints_.size(); ++i) {
+            if (i < ankle_axis_count_) {
+                // An FK joint sample uses both motors. Keep the two original stamps as well.
+                const size_t a = 2 * (i % 2);
+                const unsigned pair_mask = 3u << a;
+                const bool pair_valid = (s.coherent_ankle_motors & pair_mask) == pair_mask &&
+                    s.motor_stamps[a] && s.motor_stamps[a + 1];
+                ankle_file_ << ',' << (pair_valid ? std::max(s.motor_stamps[a], s.motor_stamps[a + 1]) : 0);
+                continue;
+            }
+            const size_t direct = i - ankle_axis_count_;
+            const bool valid = s.joint_stamps[direct] != 0;
+            if (i >= ankle_legacy_joint_count_) {
+                ankle_file_ << ',' << s.policy[i] << ',' << s.command[i]
+                    << ',' << (valid ? s.position[i] : missing);
+            }
+            ankle_file_ << ',' << (valid ? s.velocity[direct] : missing)
+                << ',' << (valid ? s.torque[direct] : missing) << ',' << s.joint_stamps[direct];
+        }
+        ankle_file_ << '\n';
     }
     ankle_file_.flush();
-    if (!ankle_file_) {
+    if (!write_ok || !ankle_file_) {
         ankle_log_failed_.store(true);
         stop_ankle_test("CSV write failed");
         RCLCPP_ERROR(get_logger(), "Ankle sweep CSV write failed");
