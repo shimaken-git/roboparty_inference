@@ -28,7 +28,7 @@ inference_node:
         frame_stacks: [10]
         obs_stack_orders: ["frame_major"]
         act_alpha: 1.0  # low pass filter coefficient for actions
-        cmd_alpha: 0.2  # low pass filter coefficient for cmd_vel  使ってない
+        cmd_alpha: 0.2  # 新しい速度指令の重み (0 < alpha <= 1)。1.0 は平滑化なし
         joint_num: 23
         decimation: 5
         intra_threads: 1

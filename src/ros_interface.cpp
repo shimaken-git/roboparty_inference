@@ -65,6 +65,9 @@ void InferenceNode::load_config() {
     this->get_parameter("obs_stack_orders", obs_stack_orders);
     this->get_parameter("act_alpha", act_alpha_);
     this->get_parameter("cmd_alpha", cmd_alpha_);
+    if (!(cmd_alpha_ > 0.0f && cmd_alpha_ <= 1.0f)) {
+        throw std::invalid_argument("cmd_alpha must be in (0, 1]");
+    }
     this->get_parameter("intra_threads", intra_threads_);
     this->get_parameter("perception_obs_topic", perception_obs_topic_);
     this->get_parameter("joint_num", joint_num_);

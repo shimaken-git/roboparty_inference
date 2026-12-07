@@ -172,7 +172,7 @@ void InferenceNode::reset_runtime_state() {
     {
         std::unique_lock<std::mutex> lock(cmd_mutex_);
         std::fill(cmd_vel_.begin(), cmd_vel_.end(), 0.0f);
-        std::fill(last_cmd_vel_.begin(), last_cmd_vel_.end(), 0.0f);
+        std::fill(filtered_cmd_vel_.begin(), filtered_cmd_vel_.end(), 0.0f);
     }
     {
         std::unique_lock<std::mutex> lock(perception_mutex_);
@@ -279,7 +279,7 @@ void InferenceNode::initialize_runtime_state() {
     }
 
     cmd_vel_.assign(3, 0.0f);
-    last_cmd_vel_.assign(3, 0.0f);
+    filtered_cmd_vel_.assign(3, 0.0f);
     act_.assign(joint_num_, 0.0f);
     last_act_.assign(joint_num_, 0.0f);
     joint_pos_buffer_.assign(joint_num_, 0.0f);
@@ -544,6 +544,13 @@ void InferenceNode::inference() {
                 }
             }
             // END ankle frequency response test
+            {
+                std::scoped_lock lock(cmd_mutex_);
+                for (size_t i = 0; i < filtered_cmd_vel_.size(); ++i) {
+                    filtered_cmd_vel_[i] = (1.0f - cmd_alpha_) * filtered_cmd_vel_[i]
+                        + cmd_alpha_ * cmd_vel_[i];
+                }
+            }
             update_obs_segments(policy.obs_segments, policy.obs_layout);
             auto joint_times_ = robot_->get_joint_time();
             publish_imu();

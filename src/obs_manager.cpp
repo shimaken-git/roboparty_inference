@@ -92,36 +92,6 @@ std::vector<ObsSourceSpec> InferenceNode::parse_obs_layout(
     return layout;
 }
 
-float filter_cmd_vel(float target, float current, float max_delta_at_zero, float max_delta_at_far, float max_cmd_vel)
-{
-    // ゼロへ近づく場合だけフィルタ
-    if (std::abs(target) < std::abs(current)) {
-
-        // 現在値がゼロからどれだけ離れているか
-        float t = std::min(
-            std::abs(current) / max_cmd_vel,
-            1.0f
-        );
-
-        // ゼロ付近では速く、
-        // ゼロから離れるほど遅くする
-        float max_delta =
-            max_delta_at_zero +
-            (max_delta_at_far - max_delta_at_zero) * t;
-
-        float delta = target - current;
-
-        if (std::abs(delta) <= max_delta) {
-            return target;
-        }
-
-        return current + std::copysign(max_delta, delta);
-    }
-
-    // ゼロから離れる方向は即座に追従
-    return target;
-}
-
 // dead zoneを適用する関数
 float apply_deadzone(float x, float dead_zone)
 {
@@ -222,20 +192,15 @@ void InferenceNode::get_gravity_b_obs(std::vector<float>& segment) {
 
 void InferenceNode::get_cmd_vel_obs(std::vector<float>& segment) {
     std::unique_lock<std::mutex> lock(cmd_mutex_);
-    // cmv_velの急変を抑えるフィルター。イマイチなのでコメントアウト
-    // for (int i = 0; i < 3; i++) {
-    //     cmd_vel_[i] = filter_cmd_vel(cmd_vel_[i], last_cmd_vel_[i], 0.05f, 0.01f, 0.5f);
-    //     last_cmd_vel_[i] = cmd_vel_[i];
-    // }
     // BEGIN ankle frequency response test
     if (ankle_test_active_.load()) {
         std::fill(segment.begin(), segment.end(), 0.0f);
         return;
     }
     // END ankle frequency response test
-    segment[0] = cmd_vel_[0] * obs_scales_lin_vel_;
-    segment[1] = cmd_vel_[1] * obs_scales_lin_vel_;
-    segment[2] = cmd_vel_[2] * obs_scales_ang_vel_;
+    segment[0] = filtered_cmd_vel_[0] * obs_scales_lin_vel_;
+    segment[1] = filtered_cmd_vel_[1] * obs_scales_lin_vel_;
+    segment[2] = filtered_cmd_vel_[2] * obs_scales_ang_vel_;
 }
 
 void InferenceNode::get_dof_pos_obs(std::vector<float>& segment) {
