@@ -155,16 +155,15 @@ void RobotInterface::apply_action_in_place(std::vector<float>& action) {
             joint_vel_[joint] = motor->get_motor_spd() * robot_cfg_->motor_sign_[idx];
             joint_tau_[joint] = motor->get_motor_current() * robot_cfg_->motor_sign_[idx];
             joint_time_[joint] = motor->get_motor_timestamp();
+            const auto diagnostic = motor->frame_diagnostics();
+            const auto temperature = motor->get_motor_temperature();
+            motor_feedback_[joint] = {joint_q_[joint], joint_vel_[joint], joint_tau_[joint],
+                                     joint_time_[joint], diagnostic, temperature};
             motor_feedback_coherent_[joint] = sequence % 2 == 0 && sequence == motor->feedback_sequence();
             if (motor->get_response_count() > offline_threshold_) {
                 throw std::runtime_error("Motor id " + std::to_string(motors_cfg_->motor_id_[idx]) + " offline");
             }
         });
-
-        // Preserve motor feedback before FK overwrites the ankle joint slots.
-        for (size_t i = 0; i < motor_feedback_.size(); ++i) {
-            motor_feedback_[i] = {joint_q_[i], joint_vel_[i], joint_tau_[i], joint_time_[i]};
-        }
 
         if constexpr (log_motor_csv_) {
             if(motorcur_file_.is_open()){

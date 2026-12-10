@@ -104,6 +104,8 @@ class InferenceNode : public rclcpp::Node {
         ankle_command_.resize(joint_num_);
         ankle_samples_.reserve(ankle_sample_capacity_);
         ankle_samples_to_write_.reserve(ankle_sample_capacity_);
+        ankle_angle_events_.reserve(32);
+        ankle_angle_events_to_write_.reserve(32);
         // END ankle frequency response test
 
         Ort::ThreadingOptions thread_opts;
@@ -258,11 +260,14 @@ class InferenceNode : public rclcpp::Node {
     // BEGIN ankle frequency response test
     // ROBROBO_FULL URDF indices: both ankle pitch axes point in the same direction.
     // The first eight entries follow the legacy CSV order.
-    static constexpr std::array<size_t, 13> ankle_test_joints_{4, 10, 5, 11, 0, 6, 3, 9, 1, 7, 2, 8, 12};
+    static constexpr std::array<size_t, 23> ankle_test_joints_{4, 10, 5, 11, 0, 6, 3, 9, 1, 7, 2, 8, 12,
+        13, 14, 15, 16, 17, 18, 19, 20, 21, 22};
     static constexpr std::array<const char*, ankle_test_joints_.size()> ankle_test_joint_names_{
         "left_ankle_pitch", "right_ankle_pitch", "left_ankle_roll", "right_ankle_roll",
         "left_thigh_pitch", "right_thigh_pitch", "left_knee", "right_knee",
-        "left_thigh_roll", "right_thigh_roll", "left_thigh_yaw", "right_thigh_yaw", "torso"
+        "left_thigh_roll", "right_thigh_roll", "left_thigh_yaw", "right_thigh_yaw", "torso",
+        "left_arm_pitch", "left_arm_roll", "left_arm_yaw", "left_elbow_pitch", "left_elbow_yaw",
+        "right_arm_pitch", "right_arm_roll", "right_arm_yaw", "right_elbow_pitch", "right_elbow_yaw"
     };
     static constexpr size_t ankle_axis_count_ = 4;
     static constexpr size_t ankle_legacy_joint_count_ = 8;
@@ -280,9 +285,24 @@ class InferenceNode : public rclcpp::Node {
         std::array<float, 3> gyro, acceleration;
         std::array<float, direct_test_joint_count_> velocity, torque;
         std::array<uint64_t, direct_test_joint_count_> joint_stamps;
+        std::array<MotorDriver::FrameDiagnostics, 2> hip_roll_frames;
+        std::array<float, 2> hip_roll_temperature_c;
+        uint32_t valid_motor_angles;
         int policy_index;
+        bool feedback_ok;
         uint8_t coherent_ankle_motors;
     };
+    struct AnkleAngleLimitEvent {
+        uint64_t run, time_ns;
+        size_t joint;
+        float angle_rad;
+        double lower_rad, upper_rad;
+        std::array<MotorDriver::FrameDiagnostics, 2> hip_frames;
+        std::array<uint64_t, 2> hip_feedback_times;
+    };
+    std::vector<AnkleAngleLimitEvent> ankle_angle_events_, ankle_angle_events_to_write_;
+    void record_ankle_angle_limit(size_t joint, float angle);
+
     std::vector<float> ankle_command_;
     std::string ankle_test_note_;
     int ankle_policy_index_ = 0;

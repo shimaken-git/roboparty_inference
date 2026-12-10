@@ -407,6 +407,15 @@ void InferenceNode::apply_action() {
                         sample.policy[i] = act_[joint];
                         sample.command[i] = command[joint];
                         sample.position[i] = motors[i].position;
+                        const bool valid = coherent[i] && motors[i].frame.position_frame &&
+                            fresh_ankle_sample(now, motors[i].timestamp_ns) && std::isfinite(motors[i].position);
+                        sample.valid_motor_angles |= uint32_t{valid} << i;
+                        if (joint == 1 || joint == 7) {
+                            const size_t side = joint == 1 ? 0 : 1;
+                            sample.hip_roll_frames[side] = coherent[i] ? motors[i].frame : MotorDriver::FrameDiagnostics{};
+                            sample.hip_roll_temperature_c[side] = valid ? motors[i].temperature_c :
+                                std::numeric_limits<float>::quiet_NaN();
+                        }
                         if (i < ankle_legacy_joint_count_) {
                             feedback_ok = feedback_ok && std::isfinite(command[joint]);
                         }
@@ -417,6 +426,7 @@ void InferenceNode::apply_action() {
                         sample.torque[i] = motor.torque;
                         sample.joint_stamps[i] = coherent[i + ankle_axis_count_] ? motor.timestamp_ns : 0;
                     }
+                    sample.feedback_ok = feedback_ok;
                     if (feedback_ok && ankle_samples_.size() < ankle_samples_.capacity() &&
                         ankle_test_active_.load() && is_running_.load()) {
                         if (!ankle_chirp_ && !ankle_measurement_started_) {
@@ -429,6 +439,10 @@ void InferenceNode::apply_action() {
                         lock.unlock();
                         robot_->apply_action_in_place(command);
                         return;
+                    }
+                    if (!feedback_ok && ankle_test_amplitude_ == 0.0 &&
+                        ankle_samples_.size() < ankle_samples_.capacity()) {
+                        ankle_samples_.push_back(sample);
                     }
                     stop_ankle_test_locked("feedback invalid, motor speed limit, or log buffer full");
                 }
@@ -832,6 +846,11 @@ bool InferenceNode::open_ankle_log(const AnkleSample& first) {
         const auto* name = i < ankle_axis_count_ ? ankle_motor_names[i] : ankle_test_joint_names_[i];
         metadata << name << "_kp," << kp << '\n' << name << "_kd," << kd << '\n';
     }
+    metadata << "returned_motor_torque,protocol feedback in signed motor coordinates (Nm)\n"
+             << "hip_roll_current_a,unavailable in cyclic feedback\n"
+             << "hip_roll_angle_valid,fresh coherent finite position-format feedback\n"
+             << "hip_roll_angle_range_reference,configured angle bounds (diagnostic only)\n"
+             << "hip_roll_suspect_frame,last non-position frame or position frame with fault flags\n";
     metadata.close();
     if (!metadata) {
         return false;
@@ -864,17 +883,83 @@ bool InferenceNode::open_ankle_log(const AnkleSample& first) {
         }
         ankle_file_ << ',' << joint << "_time_ns";
     }
+    ankle_file_ << ",ankle_test_feedback_ok";
+    for (size_t i = 0; i < ankle_test_joints_.size(); ++i) {
+        const auto* name = i < ankle_axis_count_ ? ankle_motor_names[i] : ankle_test_joint_names_[i];
+        ankle_file_ << ',' << name << "_returned_motor_torque_nm," << name << "_motor_angle_valid";
+    }
+    for (const char* side : {"left", "right"}) {
+        const std::string prefix = std::string(",") + side + "_thigh_roll";
+        ankle_file_ << prefix << "_temperature_c" << prefix << "_feedback_in_configured_angle_range"
+                    << prefix << "_rx_can_id" << prefix << "_rx_dlc"
+                    << prefix << "_status_fault_flags" << prefix << "_suspect_frame_count"
+                    << prefix << "_suspect_frame_time_ns" << prefix << "_suspect_frame_can_id"
+                    << prefix << "_suspect_frame_dlc" << prefix << "_suspect_frame_payload_hex"
+                    << prefix << "_suspect_frame_type";
+    }
     ankle_file_ << '\n';
     ankle_file_run_ = first.run;
     RCLCPP_INFO(get_logger(), "Ankle sweep CSV: %s", path.c_str());
     return ankle_file_.good();
 }
 
+void InferenceNode::record_ankle_angle_limit(size_t joint, float angle) {
+    const auto time_ns = monotonic_ns();
+    std::scoped_lock lock(act_mutex_);
+    if (ankle_angle_events_.size() == ankle_angle_events_.capacity()) {
+        return;
+    }
+    AnkleAngleLimitEvent event{ankle_run_, time_ns, joint, angle,
+                               joint_limits_[2 * joint], joint_limits_[2 * joint + 1], {}, {}};
+    constexpr std::array<size_t, 2> hip_roll_joints{1, 7};
+    std::array<MotorDriver::Feedback, 2> feedback;
+    std::array<bool, 2> coherent;
+    robot_->read_test_motor_feedback(hip_roll_joints, feedback, coherent);
+    for (size_t side = 0; side < hip_roll_joints.size(); ++side) {
+        if (coherent[side]) {
+            event.hip_frames[side] = feedback[side].frame;
+            event.hip_feedback_times[side] = feedback[side].timestamp_ns;
+        }
+    }
+    ankle_angle_events_.push_back(event);
+}
+
 void InferenceNode::write_ankle_samples() {
     {
         std::scoped_lock lock(act_mutex_);
         ankle_samples_.swap(ankle_samples_to_write_);
+        ankle_angle_events_.swap(ankle_angle_events_to_write_);
     }
+    for (const auto& event : ankle_angle_events_to_write_) {
+        const auto path = "ankle_angle_limit_" + std::to_string(event.run) + "_" +
+            std::to_string(event.time_ns) + ".csv";
+        if (reserve_log_path(path) != 0) {
+            RCLCPP_ERROR(get_logger(), "Could not reserve angle-limit event CSV: %s", path.c_str());
+            continue;
+        }
+        std::ofstream out(path);
+        out << "run,time_ns,joint,angle_rad,lower_rad,upper_rad,side,feedback_time_ns,last_rx_can_id,"
+               "suspect_time_ns,suspect_can_id,suspect_dlc,suspect_payload_le_uint64\n";
+        for (size_t side = 0; side < event.hip_frames.size(); ++side) {
+            const auto& frame = event.hip_frames[side];
+            out << std::setprecision(12) << event.run << ',' << event.time_ns << ','
+                << robrobo_joint_names[event.joint] << ',' << event.angle_rad << ','
+                << event.lower_rad << ',' << event.upper_rad << ',' << (side == 0 ? "left" : "right") << ','
+                << event.hip_feedback_times[side] << ',' << frame.can_id << ',';
+            if (frame.fault_time_ns) {
+                out << frame.fault_time_ns << ',' << frame.fault_can_id << ','
+                    << unsigned(frame.fault_dlc) << ',' << frame.fault_payload;
+            } else {
+                out << ",,,";
+            }
+            out << '\n';
+        }
+        out.close();
+        if (!out) {
+            RCLCPP_ERROR(get_logger(), "Could not write angle-limit event CSV: %s", path.c_str());
+        }
+    }
+    ankle_angle_events_to_write_.clear();
     if (ankle_samples_to_write_.empty() || ankle_log_failed_.load()) {
         ankle_samples_to_write_.clear();
         return;
@@ -974,6 +1059,43 @@ void InferenceNode::write_ankle_samples() {
             }
             ankle_file_ << ',' << (valid ? s.velocity[direct] : missing)
                 << ',' << (valid ? s.torque[direct] : missing) << ',' << s.joint_stamps[direct];
+        }
+        ankle_file_ << ',' << s.feedback_ok;
+        for (size_t i = 0; i < ankle_test_joints_.size(); ++i) {
+            constexpr std::array<size_t, 4> slots{0, 2, 1, 3};
+            const float effort = i < ankle_axis_count_ ? s.motor_torque[slots[i]] : s.torque[i - ankle_axis_count_];
+            const bool valid = (s.valid_motor_angles >> i) & 1;
+            ankle_file_ << ',' << (valid && std::isfinite(effort) ? effort : missing) << ',' << valid;
+        }
+        for (size_t i = 0; i < s.hip_roll_frames.size(); ++i) {
+            const auto& frame = s.hip_roll_frames[i];
+            const size_t slot = 8 + i;
+            const size_t urdf = ankle_test_joints_[slot];
+            ankle_file_ << ',' << s.hip_roll_temperature_c[i] << ',';
+            if (((s.valid_motor_angles >> slot) & 1) && 2 * urdf + 1 < joint_limits_.size()) {
+                ankle_file_ << (s.position[slot] >= joint_limits_[2 * urdf] &&
+                                s.position[slot] <= joint_limits_[2 * urdf + 1]);
+            }
+            ankle_file_ << ',';
+            if (frame.dlc != 0) {
+                ankle_file_ << frame.can_id << ',' << unsigned(frame.dlc) << ',';
+                if (frame.position_frame) {
+                    ankle_file_ << unsigned(frame.fault_flags);
+                }
+            } else {
+                ankle_file_ << ",,";
+            }
+            ankle_file_ << ',' << frame.fault_count << ',';
+            if (frame.fault_time_ns != 0) {
+                ankle_file_ << frame.fault_time_ns << ',' << frame.fault_can_id << ',' << unsigned(frame.fault_dlc) << ',';
+                for (unsigned byte = 0; byte < std::min<unsigned>(frame.fault_dlc, 8); ++byte) {
+                    ankle_file_ << std::hex << std::setfill('0') << std::setw(2)
+                                << ((frame.fault_payload >> (8 * byte)) & 0xff);
+                }
+                ankle_file_ << std::dec << std::setfill(' ') << ',' << ((frame.fault_can_id >> 24) & 0x1f);
+            } else {
+                ankle_file_ << ",,,,";
+            }
         }
         ankle_file_ << '\n';
     }
