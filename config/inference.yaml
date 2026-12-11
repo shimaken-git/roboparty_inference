@@ -1,6 +1,6 @@
 inference_node:
     ros__parameters:
-        model_names: ["policy_flat26.onnx"]  # policy_flat2.onnx frictionを変更したモデル
+        model_names: ["policy_flat27.onnx"]  # policy_flat2.onnx frictionを変更したモデル
                                             # policy_flat3.onnx dynamic_frictionを変更したモデル
                                             # policy_flat4.onnx BAMによるパラメータを反映したモデル
                                             # policy_flat5.onnx 足首モーターをアセンブリ状態でBAM推定したもの
@@ -24,7 +24,9 @@ inference_node:
                                             # policy_flat23.onnx 2026-12-03_00-58-41 flat19 + 内股対策
                                             # policy_flat24.onnx robrobo_full_hip_pitch_gap_flat/2026-12-07_00-41-15 ankle joint pitch Kp=40, Kd=5
                                             # policy_flat25.onnx robrobo_full_hip_pitch_gap_flat/2026-12-08_01-28-18 ankle joint pitch Kp=20, Kd=3
-                                            # policy_flat26.onnx robrobo_full_hip_pitch_gap_flat/2026-12-10_09-02-54 ankle_yaw系の報酬関数を削除
+                                            # policy_flat26.onnx robrobo_full_hip_pitch_gap_flat/2026-12-10_09-02-54 関節range修正 ankle_yaw系の報酬関数を削除
+                                            # policy_flat27.onnx robrobo_full_flat/2026-12-11_00-26-19 flat23 + friction修正版
+                                            # policy_flat28.onnx robrobo_full_flat/2026-12-11_08-49-30 flat19 + friction修正版
         obs_layouts:
           - "ang_vel:3, gravity_b:3, cmd_vel:3, dof_pos:23, dof_vel:23, last_action:23"
         frame_stacks: [10]
