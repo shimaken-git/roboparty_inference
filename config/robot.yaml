@@ -55,10 +55,10 @@ robot:
          0.0, 1.0, 0.0, 
          0.0, 0.0, 1.0]
     ankle_limit:
-        [-1.0, 0.6,  #left pitch
-         -0.6, 0.45,  #left roll
-         -1.0, 0.6,   #right pitch
-         -0.45, 0.5]  #right roll
+        [-1.1, 0.6,  #left pitch
+         -0.62, 0.48,  #left roll
+         -1.1, 0.6,   #right pitch
+         -0.45, 0.55]  #right roll
     ankle_area:
         left:
             - [0.6, -0.05]

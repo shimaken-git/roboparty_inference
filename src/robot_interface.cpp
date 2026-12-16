@@ -235,7 +235,7 @@ void RobotInterface::apply_action_in_place(std::vector<float>& action) {
             // check_ankle_angle(action[idx1], action[idx2], true);
             Eigen::Vector2d left_ankle_posture(action[idx1], action[idx2]);
             if(!ankle_decouple_->isInsidePolygon(left_ankle_posture, true)){
-                std::cout << "\033[31mLeft ankle posture is outside the allowed range.\033[0m" << std::endl;
+                std::cout << "\033[31mLeft ankle posture is outside the allowed range.\033[0m" << action[idx1] << ", " << action[idx2] << std::endl;
                 Eigen::Vector2d nearest = ankle_decouple_->closestPointOnPolygon(left_ankle_posture, true);
                 std::cout << "Outside\n";
                 std::cout << "Nearest = " << nearest.transpose() << std::endl;
@@ -252,7 +252,7 @@ void RobotInterface::apply_action_in_place(std::vector<float>& action) {
             // check_ankle_angle(action[idx1], action[idx2], false);
             Eigen::Vector2d right_ankle_posture(action[idx1], action[idx2]);
             if(!ankle_decouple_->isInsidePolygon(right_ankle_posture, false)){
-                std::cout << "\033[34mRight ankle posture is outside the allowed range.\033[0m" << std::endl;
+                std::cout << "\033[34mRight ankle posture is outside the allowed range.\033[0m" << action[idx1] << ", " << action[idx2] << std::endl;
                 Eigen::Vector2d nearest = ankle_decouple_->closestPointOnPolygon(right_ankle_posture, false);
                 std::cout << "Outside\n";
                 std::cout << "Nearest = " << nearest.transpose() << std::endl;

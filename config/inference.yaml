@@ -1,6 +1,6 @@
 inference_node:
     ros__parameters:
-        model_names: ["policy_flat29.onnx"]  # policy_flat2.onnx frictionを変更したモデル
+        model_names: ["policy_flat31.onnx"]  # policy_flat2.onnx frictionを変更したモデル
                                             # policy_flat3.onnx dynamic_frictionを変更したモデル
                                             # policy_flat4.onnx BAMによるパラメータを反映したモデル
                                             # policy_flat5.onnx 足首モーターをアセンブリ状態でBAM推定したもの
@@ -29,6 +29,7 @@ inference_node:
                                             # policy_flat28.onnx robrobo_full_flat/2026-12-11_08-49-30 flat19 + friction修正版
                                             # policy_flat29.onnx robrobo_full_flat/2026-12-12_16-56-31 flat23 + 関節range修正
                                             # policy_flat30.onnx robrobo_full_flat/2026-12-13_00-09-06 flat29 + 足間隔報酬
+                                            # policy_flat31.onnx robrobo_full_flat/2026-12-16_00-01-56 flat29 + 足首ポリゴン対応
         obs_layouts:
           - "ang_vel:3, gravity_b:3, cmd_vel:3, dof_pos:23, dof_vel:23, last_action:23"
         frame_stacks: [10]
