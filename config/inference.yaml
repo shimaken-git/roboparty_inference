@@ -29,7 +29,9 @@ inference_node:
                                             # policy_flat28.onnx robrobo_full_flat/2026-12-11_08-49-30 flat19 + friction修正版
                                             # policy_flat29.onnx robrobo_full_flat/2026-12-12_16-56-31 flat23 + 関節range修正
                                             # policy_flat30.onnx robrobo_full_flat/2026-12-13_00-09-06 flat29 + 足間隔報酬
-                                            # policy_flat31.onnx robrobo_full_flat/2026-12-16_00-01-56 flat29 + 足首ポリゴン対応
+                                            # policy_flat31.onnx robrobo_full_flat/2026-12-16_00-01-56 flat30 + 足首ポリゴン対応
+                                            # policy_flat32.onnx 欠番
+                                            # policy_flat33.onnx robrobo_full_flat/2026-12-18_00-35-35 flat31 + 足首ポリゴン対応(weight=-1 tolerance_rad=2deg)
         obs_layouts:
           - "ang_vel:3, gravity_b:3, cmd_vel:3, dof_pos:23, dof_vel:23, last_action:23"
         frame_stacks: [10]
